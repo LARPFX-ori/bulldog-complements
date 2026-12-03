@@ -14,6 +14,7 @@ use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
     LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
     frame_time_to_key, hash_2d_signed, render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    sanitize_f32,
 };
 
 /// OpenFX identifier for the Dulcia Nitentia Optical Vignette & Grain effect.
@@ -142,6 +143,199 @@ impl EffectPlugin for OpticalVignetteEffect {
     }
 }
 
+/// OpenFX identifier for the Dulcia Nitentia Tone Wheels (ASC CDL slope/offset/power) effect.
+pub const CDL_GRADE_ID: &str = "br.com.bulldog.complements.dulcia_nitentia.cdl_grade";
+
+/// Per-channel ASC CDL transfer: slope, offset and power.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CdlChannel {
+    /// Multiplier applied first.
+    pub slope: f32,
+    /// Additive shift applied after the slope.
+    pub offset: f32,
+    /// Exponent applied last.
+    pub power: f32,
+}
+
+impl CdlChannel {
+    /// Neutral transfer that leaves the channel untouched.
+    pub const NEUTRAL: Self = Self {
+        slope: 1.0,
+        offset: 0.0,
+        power: 1.0,
+    };
+
+    /// Applies `max(x·slope + offset, 0)^power`. Values above 1.0 are kept (HDR).
+    #[inline]
+    #[must_use]
+    pub fn apply(self, x: f32) -> f32 {
+        let v = (x * self.slope + self.offset).max(0.0);
+        sanitize_f32(v.powf(self.power), 0.0)
+    }
+
+    fn is_neutral(self) -> bool {
+        (self.slope - 1.0).abs() <= 1e-6
+            && self.offset.abs() <= 1e-6
+            && (self.power - 1.0).abs() <= 1e-6
+    }
+}
+
+/// ASC CDL color decision (slope/offset/power per channel plus saturation) in straight linear light.
+///
+/// Follows the public ASC CDL definition with Rec.709 luma weights for saturation, except that
+/// results are not clamped to `1.0` so HDR highlights survive; only negatives are clamped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CdlGrade {
+    /// Red channel transfer.
+    pub red: CdlChannel,
+    /// Green channel transfer.
+    pub green: CdlChannel,
+    /// Blue channel transfer.
+    pub blue: CdlChannel,
+    /// Saturation around Rec.709 luma (`1.0` = unchanged, `0.0` = monochrome).
+    pub saturation: f32,
+}
+
+impl CdlGrade {
+    /// Neutral grade that leaves every pixel untouched.
+    pub const NEUTRAL: Self = Self {
+        red: CdlChannel::NEUTRAL,
+        green: CdlChannel::NEUTRAL,
+        blue: CdlChannel::NEUTRAL,
+        saturation: 1.0,
+    };
+
+    /// Reads the grade from the effect parameters, clamped to their declared ranges.
+    #[must_use]
+    pub fn from_params(params: &ParamSet) -> Self {
+        let channel = |suffix: &str| CdlChannel {
+            slope: params.get_double(&format!("slope_{suffix}"), 1.0, 0.0, 4.0) as f32,
+            offset: params.get_double(&format!("offset_{suffix}"), 0.0, -1.0, 1.0) as f32,
+            power: params.get_double(&format!("power_{suffix}"), 1.0, 0.1, 4.0) as f32,
+        };
+        Self {
+            red: channel("r"),
+            green: channel("g"),
+            blue: channel("b"),
+            saturation: params.get_double("saturation", 1.0, 0.0, 4.0) as f32,
+        }
+    }
+
+    /// Returns `true` when the grade cannot change any pixel.
+    #[must_use]
+    pub fn is_neutral(&self) -> bool {
+        self.red.is_neutral()
+            && self.green.is_neutral()
+            && self.blue.is_neutral()
+            && (self.saturation - 1.0).abs() <= 1e-6
+    }
+
+    /// Grades one straight-alpha linear pixel. Fully transparent pixels stay transparent.
+    #[inline]
+    #[must_use]
+    pub fn apply(&self, px: Rgba32F) -> Rgba32F {
+        let p = px.sanitized();
+        if p.a <= 1e-6 {
+            return Rgba32F::TRANSPARENT;
+        }
+        let r = self.red.apply(p.r);
+        let g = self.green.apply(p.g);
+        let b = self.blue.apply(p.b);
+        let luma = Rgba32F::new(r, g, b, p.a).luma_rec709();
+        let sat = |c: f32| sanitize_f32((luma + self.saturation * (c - luma)).max(0.0), 0.0);
+        Rgba32F::new(sat(r), sat(g), sat(b), p.a)
+    }
+}
+
+/// Primary color corrector driven by ASC CDL slope/offset/power and saturation.
+#[derive(Debug, Default)]
+pub struct CdlGradeEffect;
+
+impl EffectPlugin for CdlGradeEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        let mut params = Vec::with_capacity(10);
+        for (suffix, name) in [("r", "Red"), ("g", "Green"), ("b", "Blue")] {
+            params.push(ParamDescriptor::double(
+                format!("slope_{suffix}"),
+                format!("Slope {name}"),
+                format!("Multiplies the {name} channel"),
+                1.0,
+                0.0,
+                4.0,
+            ));
+            params.push(ParamDescriptor::double(
+                format!("offset_{suffix}"),
+                format!("Offset {name}"),
+                format!("Adds to the {name} channel after the slope"),
+                0.0,
+                -1.0,
+                1.0,
+            ));
+            params.push(ParamDescriptor::double(
+                format!("power_{suffix}"),
+                format!("Power {name}"),
+                format!("Exponent for the {name} channel (above 1 darkens midtones)"),
+                1.0,
+                0.1,
+                4.0,
+            ));
+        }
+        params.push(ParamDescriptor::double(
+            "saturation",
+            "Saturation",
+            "Color intensity around Rec.709 luma (0 = monochrome)",
+            1.0,
+            0.0,
+            4.0,
+        ));
+
+        EffectDescriptor {
+            identifier: CDL_GRADE_ID.to_owned(),
+            label: "Bulldog Tone Wheels".to_owned(),
+            grouping: "Bulldog Dulcia Nitentia".to_owned(),
+            description: "Primary color correction with per-channel slope, offset and power plus saturation, following the open ASC CDL model in linear light.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params,
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        CdlGrade::from_params(params)
+            .is_neutral()
+            .then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let grade = CdlGrade::from_params(params);
+        let width = src.width();
+        output.resize_clear(width, src.height())?;
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            if let Some(s_row) = src_pixels.get(start..start + w_usize) {
+                for (s, o) in s_row.iter().zip(out_row.iter_mut()) {
+                    *o = grade.apply(*s);
+                }
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Dulcia Nitentia suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -154,20 +348,29 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
 /// Instantiates every plugin in the Dulcia Nitentia suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
-    vec![Box::new(OpticalVignetteEffect)]
+    vec![Box::new(OpticalVignetteEffect), Box::new(CdlGradeEffect)]
 }
 
-bulldog_ofx::register_ofx_suite!((
-    DULCIA_OPTICAL_VIGNETTE,
-    c"br.com.bulldog.complements.dulcia_nitentia.optical_vignette",
-    1,
-    0,
-    || Box::new(OpticalVignetteEffect)
-),);
+bulldog_ofx::register_ofx_suite!(
+    (
+        DULCIA_OPTICAL_VIGNETTE,
+        c"br.com.bulldog.complements.dulcia_nitentia.optical_vignette",
+        1,
+        0,
+        || Box::new(OpticalVignetteEffect)
+    ),
+    (
+        DULCIA_CDL_GRADE,
+        c"br.com.bulldog.complements.dulcia_nitentia.cdl_grade",
+        1,
+        0,
+        || Box::new(CdlGradeEffect)
+    ),
+);
 
 #[cfg(test)]
 mod tests {
-    use bulldog_core::{BackendKind, NeverAbort, RectD, RectI};
+    use bulldog_core::{BackendKind, NeverAbort, ParamValue, RectD, RectI};
     use bulldog_ofx::validate_suite;
 
     use super::*;
@@ -218,5 +421,133 @@ mod tests {
         assert_ne!(f42_a, f10);
         // Corner is darker than center
         assert!(f42_a.get_pixel(0, 0).unwrap().r < f42_a.get_pixel(16, 16).unwrap().r);
+    }
+
+    fn grade_with(overrides: &[(&str, f64)]) -> CdlGrade {
+        let mut params = ParamSet::defaults_from(&CdlGradeEffect.descriptor().params);
+        for (name, value) in overrides {
+            params.insert(*name, ParamValue::Double(*value));
+        }
+        CdlGrade::from_params(&params)
+    }
+
+    fn render_cdl(src: &LinearFrame, params: &ParamSet) -> LinearFrame {
+        let mut pool = BufferPool::new();
+        let mut out = pool.acquire(1, 1).unwrap();
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, src.width() as i32, src.height() as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(src.width()), f64::from(src.height())),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(src),
+            source_from: None,
+            source_to: None,
+        };
+        CdlGradeEffect
+            .render(&inputs, &mut out, params, &ctx, &mut pool)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn cdl_defaults_are_neutral_and_identity() {
+        let params = ParamSet::defaults_from(&CdlGradeEffect.descriptor().params);
+        assert_eq!(CdlGrade::from_params(&params), CdlGrade::NEUTRAL);
+        assert_eq!(
+            CdlGradeEffect.is_identity(&params, 0.0),
+            Some(IdentityClip::Source)
+        );
+        // HDR and mid-grey pass through bit-exact
+        for v in [0.0_f32, 0.18, 1.0, 2.5, 40.0] {
+            let px = Rgba32F::new(v, v * 0.5, v * 0.25, 0.75);
+            assert_eq!(CdlGrade::NEUTRAL.apply(px), px);
+        }
+
+        let mut changed = params.clone();
+        changed.insert("power_b", ParamValue::Double(1.2));
+        assert_eq!(CdlGradeEffect.is_identity(&changed, 0.0), None);
+    }
+
+    #[test]
+    fn cdl_matches_slope_offset_power_formula() {
+        let grade = grade_with(&[("slope_r", 2.0), ("offset_r", 0.1), ("power_r", 2.0)]);
+        let out = grade.apply(Rgba32F::new(0.2, 0.2, 0.2, 1.0));
+        // (0.2 * 2 + 0.1)^2 = 0.25; other channels untouched
+        assert!((out.r - 0.25).abs() < 1e-6);
+        assert!((out.g - 0.2).abs() < 1e-6);
+        assert!((out.b - 0.2).abs() < 1e-6);
+        assert!((out.a - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cdl_clamps_negatives_but_keeps_hdr() {
+        let grade = grade_with(&[("offset_g", -0.5), ("power_g", 0.5), ("slope_b", 2.0)]);
+        let out = grade.apply(Rgba32F::new(4.0, 0.2, 3.0, 1.0));
+        assert!((out.r - 4.0).abs() < 1e-6);
+        assert_eq!(out.g, 0.0);
+        assert!((out.b - 6.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cdl_zero_saturation_yields_rec709_luma() {
+        let grade = grade_with(&[("saturation", 0.0)]);
+        let px = Rgba32F::new(0.8, 0.3, 0.1, 1.0);
+        let out = grade.apply(px);
+        let luma = px.luma_rec709();
+        for c in [out.r, out.g, out.b] {
+            assert!((c - luma).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn cdl_hostile_pixels_stay_finite_and_transparent_stays_clean() {
+        let grade = grade_with(&[("offset_r", 0.3), ("power_g", 0.1), ("saturation", 4.0)]);
+        for px in [
+            Rgba32F::new(f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.0),
+            Rgba32F::new(-5.0, 0.0, 1e30, 1.0),
+            Rgba32F::new(f32::MAX, 0.0, f32::MAX, 1.0),
+        ] {
+            let out = grade.apply(px);
+            for c in [out.r, out.g, out.b, out.a] {
+                assert!(c.is_finite() && c >= 0.0, "{out:?}");
+            }
+        }
+        // Offset must not leak color into fully transparent pixels
+        assert_eq!(
+            grade.apply(Rgba32F::new(0.0, 0.0, 0.0, 0.0)),
+            Rgba32F::TRANSPARENT
+        );
+    }
+
+    #[test]
+    fn cdl_render_handles_tiny_frames_and_is_deterministic() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+        let mut params = ParamSet::defaults_from(&CdlGradeEffect.descriptor().params);
+        params.insert("slope_r", ParamValue::Double(1.5));
+        params.insert("offset_b", ParamValue::Double(0.05));
+
+        let mut pool = BufferPool::new();
+        // 0x0 never reaches render: the core rejects it at allocation time
+        assert!(pool.acquire(0, 0).is_err());
+        for (w, h) in [(1, 1), (7, 3)] {
+            let mut src = pool.acquire(w, h).unwrap();
+            for (i, px) in src.pixels_mut().iter_mut().enumerate() {
+                let v = i as f32 * 0.1;
+                *px = Rgba32F::new(v, 0.5, 0.25, 1.0);
+            }
+            let a = render_cdl(&src, &params);
+            let b = render_cdl(&src, &params);
+            assert_eq!(a, b);
+            assert_eq!((a.width(), a.height()), (w, h));
+            if let (Some(s), Some(o)) = (src.get_pixel(0, 0), a.get_pixel(0, 0)) {
+                assert_eq!(o, CdlGrade::from_params(&params).apply(s));
+            }
+        }
     }
 }

@@ -48,3 +48,11 @@ fn validator_rejects_commercial_terms_and_missing_transition_param() {
     bad_transition.context = EffectContext::Transition;
     assert!(validate_plugin(&bad_transition).is_err());
 }
+
+#[test]
+fn image_effect_plugin_api_matches_openfx_spec() {
+    assert_eq!(
+        bulldog_ofx::abi::K_OFX_IMAGE_EFFECT_PLUGIN_API,
+        c"OfxImageEffectPluginAPI"
+    );
+}

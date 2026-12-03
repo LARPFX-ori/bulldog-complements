@@ -37,7 +37,7 @@ pub const K_OFX_STAT_REPLY_NO: OfxStatus = 13;
 pub const K_OFX_STAT_REPLY_DEFAULT: OfxStatus = 14;
 
 // --- API & Suite Identifiers ---
-pub const K_OFX_IMAGE_EFFECT_PLUGIN_API: &CStr = c"OfxImageEffectPlugin";
+pub const K_OFX_IMAGE_EFFECT_PLUGIN_API: &CStr = c"OfxImageEffectPluginAPI";
 pub const K_OFX_IMAGE_EFFECT_PLUGIN_API_VERSION: c_int = 1;
 
 pub const K_OFX_PROPERTY_SUITE: &CStr = c"OfxPropertySuite";

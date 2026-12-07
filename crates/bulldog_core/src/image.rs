@@ -144,6 +144,7 @@ pub struct HostImageRef<'a> {
     row_bytes: isize,
     base_offset: usize,
     row_len: usize,
+    origin: [i32; 2],
 }
 
 impl<'a> HostImageRef<'a> {
@@ -169,6 +170,7 @@ impl<'a> HostImageRef<'a> {
             row_bytes,
             base_offset,
             row_len,
+            origin: [0, 0],
         })
     }
 
@@ -213,6 +215,21 @@ impl<'a> HostImageRef<'a> {
         self.row_bytes
     }
 
+    /// Places the image in canonical pixel space: its bottom-left corner
+    /// (`kOfxImagePropBounds` x1, y1). Defaults to `(0, 0)`.
+    #[must_use]
+    pub fn with_origin(mut self, x: i32, y: i32) -> Self {
+        self.origin = [x, y];
+        self
+    }
+
+    /// Bottom-left corner of the image in canonical pixel space.
+    #[inline]
+    #[must_use]
+    pub const fn origin(&self) -> [i32; 2] {
+        self.origin
+    }
+
     /// Returns the exact byte slice for row `y` respecting stride sign and padding.
     #[inline]
     #[must_use]
@@ -238,6 +255,7 @@ pub struct HostImageMut<'a> {
     row_bytes: isize,
     base_offset: usize,
     row_len: usize,
+    origin: [i32; 2],
 }
 
 impl<'a> HostImageMut<'a> {
@@ -260,6 +278,7 @@ impl<'a> HostImageMut<'a> {
             row_bytes,
             base_offset,
             row_len,
+            origin: [0, 0],
         })
     }
 
@@ -302,6 +321,21 @@ impl<'a> HostImageMut<'a> {
     #[must_use]
     pub const fn row_bytes(&self) -> isize {
         self.row_bytes
+    }
+
+    /// Places the image in canonical pixel space: its bottom-left corner
+    /// (`kOfxImagePropBounds` x1, y1). Defaults to `(0, 0)`.
+    #[must_use]
+    pub fn with_origin(mut self, x: i32, y: i32) -> Self {
+        self.origin = [x, y];
+        self
+    }
+
+    /// Bottom-left corner of the image in canonical pixel space.
+    #[inline]
+    #[must_use]
+    pub const fn origin(&self) -> [i32; 2] {
+        self.origin
     }
 
     /// Returns the exact mutable byte slice for row `y`.
@@ -565,26 +599,96 @@ pub fn decode_host_to_linear(
     premult: PreMultiplication,
     abort: &dyn AbortCheck,
 ) -> CoreResult<()> {
-    dst.resize_clear(src.width(), src.height())?;
-    let height = src.height();
-    let format = src.format();
+    decode_host_to_linear_at(
+        src,
+        dst,
+        [src.width(), src.height()],
+        src.origin(),
+        color_space,
+        premult,
+        abort,
+    )
+}
 
-    for y in 0..height {
-        if (y & 31) == 0 && abort.is_aborted() {
+/// Decodes a host buffer into a `size` frame whose bottom-left corner sits at `origin` in
+/// canonical pixel space. Pixels the source does not cover stay transparent, which lets
+/// effects with an expanded region of definition spread into the margin.
+pub fn decode_host_to_linear_at(
+    src: &HostImageRef<'_>,
+    dst: &mut LinearFrame,
+    size: [u32; 2],
+    origin: [i32; 2],
+    color_space: ColorSpace,
+    premult: PreMultiplication,
+    abort: &dyn AbortCheck,
+) -> CoreResult<()> {
+    let [width, height] = size;
+    dst.resize_clear(width, height)?;
+    let Some(ov) = Overlap::new(src.origin(), [src.width(), src.height()], origin, size) else {
+        return Ok(());
+    };
+    let format = src.format();
+    let bpp = format.bytes_per_pixel();
+    let src_cols = ov.src[0] as usize * bpp..(ov.src[0] + ov.width) as usize * bpp;
+    let dst_cols = ov.dst[0] as usize..(ov.dst[0] + ov.width) as usize;
+
+    for row in 0..ov.height {
+        if (row & 31) == 0 && abort.is_aborted() {
             return Err(CoreError::Aborted);
         }
-        let Some(src_row) = src.row_slice(y) else {
-            return Err(CoreError::Internal("source row out of bounds".to_owned()));
+        let src_part = src
+            .row_slice(ov.src[1] + row)
+            .and_then(|r| r.get(src_cols.clone()));
+        let dst_part = dst
+            .row_mut(ov.dst[1] + row)
+            .and_then(|r| r.get_mut(dst_cols.clone()));
+        let (Some(src_part), Some(dst_part)) = (src_part, dst_part) else {
+            return Err(CoreError::Internal("decode row out of bounds".to_owned()));
         };
-        let Some(dst_row) = dst.row_mut(y) else {
-            return Err(CoreError::Internal(
-                "destination row out of bounds".to_owned(),
-            ));
-        };
-        decode_row(src_row, dst_row, format, color_space, premult);
+        decode_row(src_part, dst_part, format, color_space, premult);
     }
 
     Ok(())
+}
+
+/// Intersection of two images placed in canonical pixel space, as per-image offsets.
+struct Overlap {
+    src: [u32; 2],
+    dst: [u32; 2],
+    width: u32,
+    height: u32,
+}
+
+impl Overlap {
+    fn new(
+        src_origin: [i32; 2],
+        src_size: [u32; 2],
+        dst_origin: [i32; 2],
+        dst_size: [u32; 2],
+    ) -> Option<Self> {
+        let axis = |i: usize| -> Option<(u32, u32, u32)> {
+            let s0 = i64::from(*src_origin.get(i)?);
+            let d0 = i64::from(*dst_origin.get(i)?);
+            let lo = s0.max(d0);
+            let hi = (s0 + i64::from(*src_size.get(i)?)).min(d0 + i64::from(*dst_size.get(i)?));
+            if lo >= hi {
+                return None;
+            }
+            Some((
+                u32::try_from(lo - s0).ok()?,
+                u32::try_from(lo - d0).ok()?,
+                u32::try_from(hi - lo).ok()?,
+            ))
+        };
+        let (sx, dx, width) = axis(0)?;
+        let (sy, dy, height) = axis(1)?;
+        Some(Self {
+            src: [sx, sy],
+            dst: [dx, dy],
+            width,
+            height,
+        })
+    }
 }
 
 /// Encodes a straight linear-light [`LinearFrame`] back into a host buffer.
@@ -626,44 +730,64 @@ pub fn encode_linear_to_host(
 
 /// Copies a host source buffer directly to a host destination buffer as a safe bypass,
 /// converting pixel formats when needed while respecting differing strides.
+///
+/// Both images are placed by their `origin`; destination pixels the source does not
+/// cover are cleared to transparent black.
 pub fn copy_host_bypass(src: &HostImageRef<'_>, dst: &mut HostImageMut<'_>) -> CoreResult<()> {
-    let copy_h = src.height().min(dst.height());
-    let copy_w = src.width().min(dst.width());
-
-    if src.format() == dst.format() {
-        let copy_bytes = (copy_w as usize)
-            .checked_mul(src.format().bytes_per_pixel())
-            .ok_or(CoreError::InvalidDimensions {
-                width: copy_w,
-                height: copy_h,
-            })?;
-        for y in 0..copy_h {
-            if let (Some(s_row), Some(d_row)) = (src.row_slice(y), dst.row_slice_mut(y))
-                && let (Some(s_part), Some(d_part)) =
-                    (s_row.get(..copy_bytes), d_row.get_mut(..copy_bytes))
-            {
-                d_part.copy_from_slice(s_part);
+    let dst_size = [dst.width(), dst.height()];
+    let ov = Overlap::new(
+        src.origin(),
+        [src.width(), src.height()],
+        dst.origin(),
+        dst_size,
+    );
+    let covers_dst = ov
+        .as_ref()
+        .is_some_and(|o| o.dst == [0, 0] && [o.width, o.height] == dst_size);
+    if !covers_dst {
+        for y in 0..dst.height() {
+            if let Some(row) = dst.row_slice_mut(y) {
+                row.fill(0);
             }
         }
-        return Ok(());
     }
-
-    // Cross-format fallback: row-by-row copy without allocating a full frame.
-    let mut scratch = Vec::new();
-    scratch
-        .try_reserve_exact(copy_w as usize)
-        .map_err(|_| CoreError::AllocationLimitExceeded {
-            requested_pixels: copy_w as usize,
-            max_pixels: MAX_ALLOCATION_PIXELS,
-        })?;
-    scratch.resize(copy_w as usize, Rgba32F::TRANSPARENT);
+    let Some(ov) = ov else {
+        return Ok(());
+    };
 
     let src_fmt = src.format();
     let dst_fmt = dst.format();
-    for y in 0..copy_h {
-        if let (Some(s_row), Some(d_row)) = (src.row_slice(y), dst.row_slice_mut(y)) {
+    let (src_bpp, dst_bpp) = (src_fmt.bytes_per_pixel(), dst_fmt.bytes_per_pixel());
+    let src_cols = ov.src[0] as usize * src_bpp..(ov.src[0] + ov.width) as usize * src_bpp;
+    let dst_cols = ov.dst[0] as usize * dst_bpp..(ov.dst[0] + ov.width) as usize * dst_bpp;
+
+    // Cross-format rows go through one reusable scratch row instead of a full frame.
+    let mut scratch = Vec::new();
+    if src_fmt != dst_fmt {
+        scratch.try_reserve_exact(ov.width as usize).map_err(|_| {
+            CoreError::AllocationLimitExceeded {
+                requested_pixels: ov.width as usize,
+                max_pixels: MAX_ALLOCATION_PIXELS,
+            }
+        })?;
+        scratch.resize(ov.width as usize, Rgba32F::TRANSPARENT);
+    }
+
+    for row in 0..ov.height {
+        let s_part = src
+            .row_slice(ov.src[1] + row)
+            .and_then(|r| r.get(src_cols.clone()));
+        let d_part = dst
+            .row_slice_mut(ov.dst[1] + row)
+            .and_then(|r| r.get_mut(dst_cols.clone()));
+        let (Some(s_part), Some(d_part)) = (s_part, d_part) else {
+            continue;
+        };
+        if src_fmt == dst_fmt {
+            d_part.copy_from_slice(s_part);
+        } else {
             decode_row(
-                s_row,
+                s_part,
                 &mut scratch,
                 src_fmt,
                 ColorSpace::Linear,
@@ -671,7 +795,7 @@ pub fn copy_host_bypass(src: &HostImageRef<'_>, dst: &mut HostImageMut<'_>) -> C
             );
             encode_row(
                 &scratch,
-                d_row,
+                d_part,
                 dst_fmt,
                 ColorSpace::Linear,
                 PreMultiplication::UnPreMultiplied,

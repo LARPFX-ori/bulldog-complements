@@ -648,6 +648,7 @@ struct RawImageDesc {
     row_bytes: isize,
     format: PixelFormat,
     premult: PreMultiplication,
+    origin: [i32; 2],
 }
 
 fn extract_raw_image(
@@ -729,6 +730,7 @@ fn extract_raw_image(
         row_bytes,
         format,
         premult,
+        origin: [x1, y1],
     })
 }
 
@@ -749,6 +751,7 @@ fn raw_to_host_ref<'a>(raw: &RawImageDesc) -> Result<HostImageRef<'a>, CoreError
         raw.row_bytes,
         raw.base_offset,
     )
+    .map(|img| img.with_origin(raw.origin[0], raw.origin[1]))
 }
 
 fn raw_to_host_mut<'a>(raw: &RawImageDesc) -> Result<HostImageMut<'a>, CoreError> {
@@ -767,6 +770,7 @@ fn raw_to_host_mut<'a>(raw: &RawImageDesc) -> Result<HostImageMut<'a>, CoreError
         raw.row_bytes,
         raw.base_offset,
     )
+    .map(|img| img.with_origin(raw.origin[0], raw.origin[1]))
 }
 
 fn fetch_clip_image(

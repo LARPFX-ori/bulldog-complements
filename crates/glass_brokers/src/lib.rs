@@ -12,6 +12,9 @@
 
 use core::f32::consts::{PI, TAU};
 
+pub mod voronoi;
+pub use voronoi::{VORONOI_FRACTURE_ID, VoronoiFractureTransition};
+
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
     LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F, hash_2d,
@@ -484,6 +487,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(FacetWipeTransition),
         Box::new(PixelSmearEffect),
         Box::new(SectorMirrorEffect),
+        Box::new(VoronoiFractureTransition),
     ]
 }
 
@@ -508,6 +512,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(SectorMirrorEffect)
+    ),
+    (
+        GLASS_BROKERS_VORONOI_FRACTURE,
+        c"br.com.bulldog.complements.glass_brokers.voronoi_fracture",
+        1,
+        0,
+        || Box::new(VoronoiFractureTransition)
     ),
 );
 
@@ -736,5 +747,61 @@ mod tests {
         for c in [px.r, px.g, px.b, px.a] {
             assert!(c.is_finite(), "{px:?}");
         }
+    }
+
+    #[test]
+    fn voronoi_fracture_is_deterministic_reveals_incoming_and_respects_endpoints() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+        let effect = VoronoiFractureTransition;
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(
+            effect.is_identity(&params, 0.0),
+            Some(IdentityClip::SourceFrom)
+        );
+        params.insert("Transition", ParamValue::Double(1.0));
+        assert_eq!(
+            effect.is_identity(&params, 0.0),
+            Some(IdentityClip::SourceTo)
+        );
+
+        let mut pool = BufferPool::new();
+        let mut from = pool.acquire(32, 24).unwrap();
+        let mut to = pool.acquire(32, 24).unwrap();
+        from.pixels_mut().fill(Rgba32F::new(1.0, 0.1, 0.1, 1.0));
+        to.pixels_mut().fill(Rgba32F::new(0.1, 0.2, 0.9, 1.0));
+
+        params.insert("Transition", ParamValue::Double(0.45));
+        let ctx = RenderContext {
+            frame_time: 12.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 32, 24),
+            rod: RectD::new(0.0, 0.0, 32.0, 24.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: None,
+            source_from: Some(&from),
+            source_to: Some(&to),
+        };
+        let mut a = pool.acquire(1, 1).unwrap();
+        let mut b = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut a, &params, &ctx, &mut pool)
+            .unwrap();
+        effect
+            .render(&inputs, &mut b, &params, &ctx, &mut pool)
+            .unwrap();
+        assert_eq!(a, b);
+        // At mid-transition, both outgoing red shards and incoming blue background are visible.
+        assert!(a.pixels().iter().any(|p| p.r > 0.5 && p.b < 0.3));
+        assert!(a.pixels().iter().any(|p| p.b > 0.7 && p.r < 0.3));
+        assert!(
+            a.pixels()
+                .iter()
+                .all(|p| p.r.is_finite() && p.a.is_finite())
+        );
     }
 }

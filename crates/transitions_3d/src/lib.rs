@@ -15,13 +15,14 @@ use core::f32::consts::{FRAC_PI_2, PI};
 
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs,
+    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, safe_clamp_f32,
 };
 
 pub mod scene;
 
 use scene::{
-    ClipSource, PinholeCamera, Quad3D, Vec3, directional_shade, render_quads, smoothstep_cubic,
+    ClipSource, PinholeCamera, Quad3D, Vec3, directional_shade, push_flip_tile, render_quads,
+    smoothstep_cubic,
 };
 
 /// OpenFX identifier for the 3D Transitions Cube Spin transition.
@@ -134,14 +135,14 @@ impl EffectPlugin for CubeSpinTransition {
 
         // Face A (SourceFrom): starts on +Z face (z = +1).
         let from_normal = transform(Vec3::new(0.0, 0.0, 1.0));
-        let face_from = Quad3D {
-            center: from_normal,
-            u_axis: transform(Vec3::new(1.0, 0.0, 0.0)),
-            v_axis: transform(Vec3::new(0.0, 1.0, 0.0)),
-            normal: from_normal,
-            source: ClipSource::From,
-            shade: directional_shade(from_normal, lighting),
-        };
+        let face_from = Quad3D::full_frame(
+            from_normal,
+            transform(Vec3::new(1.0, 0.0, 0.0)),
+            transform(Vec3::new(0.0, 1.0, 0.0)),
+            from_normal,
+            ClipSource::From,
+            directional_shade(from_normal, lighting),
+        );
 
         // Face B (SourceTo): orthogonal adjacent face rotating into view.
         let (b_center, b_u, b_v, b_n) = match direction {
@@ -171,14 +172,14 @@ impl EffectPlugin for CubeSpinTransition {
             ),
         };
         let to_normal = transform(b_n);
-        let face_to = Quad3D {
-            center: transform(b_center),
-            u_axis: transform(b_u),
-            v_axis: transform(b_v),
-            normal: to_normal,
-            source: ClipSource::To,
-            shade: directional_shade(to_normal, lighting),
-        };
+        let face_to = Quad3D::full_frame(
+            transform(b_center),
+            transform(b_u),
+            transform(b_v),
+            to_normal,
+            ClipSource::To,
+            directional_shade(to_normal, lighting),
+        );
 
         output.resize_clear(from_img.width(), from_img.height())?;
         render_quads(
@@ -319,27 +320,194 @@ impl EffectPlugin for PanelFlipTransition {
         let ez = Vec3::new(0.0, 0.0, 1.0);
 
         let front_n = ez.rot_axis(rot_axis, front_angle);
-        let front = Quad3D {
+        let front = Quad3D::full_frame(
             center,
-            u_axis: ex.rot_axis(rot_axis, front_angle),
-            v_axis: ey.rot_axis(rot_axis, front_angle),
-            normal: front_n,
-            source: ClipSource::From,
-            shade: directional_shade(front_n, lighting),
-        };
+            ex.rot_axis(rot_axis, front_angle),
+            ey.rot_axis(rot_axis, front_angle),
+            front_n,
+            ClipSource::From,
+            directional_shade(front_n, lighting),
+        );
 
         let back_n = ez.rot_axis(rot_axis, back_angle);
-        let back = Quad3D {
+        let back = Quad3D::full_frame(
             center,
-            u_axis: ex.rot_axis(rot_axis, back_angle),
-            v_axis: ey.rot_axis(rot_axis, back_angle),
-            normal: back_n,
-            source: ClipSource::To,
-            shade: directional_shade(back_n, lighting),
-        };
+            ex.rot_axis(rot_axis, back_angle),
+            ey.rot_axis(rot_axis, back_angle),
+            back_n,
+            ClipSource::To,
+            directional_shade(back_n, lighting),
+        );
 
         output.resize_clear(from_img.width(), from_img.height())?;
         render_quads(&[front, back], cam, from_img, to_img, output, ctx.abort)
+    }
+}
+
+/// OpenFX identifier for the 3D Transitions Tile Cascade transition.
+pub const TILE_CASCADE_ID: &str = "br.com.bulldog.complements.transitions_3d.tile_cascade";
+
+const TILE_AXES: [&str; 2] = ["Vertical", "Horizontal"];
+
+/// NxM grid of double-sided 3D flipping tiles triggered in a radial wave from a normalized origin.
+#[derive(Debug, Default)]
+pub struct TileCascadeTransition;
+
+impl EffectPlugin for TileCascadeTransition {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: TILE_CASCADE_ID.to_owned(),
+            label: "Bulldog Tile Cascade".to_owned(),
+            grouping: "Bulldog 3D Transitions".to_owned(),
+            description: "Divides the frame into a 3D grid of double-sided tiles that flip 180 degrees in a wave radiating from a chosen origin.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Transition,
+            params: vec![
+                ParamDescriptor::double(
+                    "Transition",
+                    "Transition",
+                    "Normalized transition progress from outgoing (0.0) to incoming (1.0) clip",
+                    0.0,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::int(
+                    "columns",
+                    "Columns",
+                    "Number of horizontal 3D tiles",
+                    6,
+                    2,
+                    12,
+                ),
+                ParamDescriptor::int("rows", "Rows", "Number of vertical 3D tiles", 4, 2, 10),
+                ParamDescriptor::point2d(
+                    "origin",
+                    "Wave Origin",
+                    "Normalized point where the tile flip cascade begins",
+                    [0.0, 0.5],
+                    [0.0, 0.0],
+                    [1.0, 1.0],
+                ),
+                ParamDescriptor::double(
+                    "spread",
+                    "Wave Spread",
+                    "Fraction of transition duration spent staggering tile start times",
+                    0.5,
+                    0.0,
+                    0.75,
+                ),
+                ParamDescriptor::choice(
+                    "axis",
+                    "Flip Axis",
+                    "Camera-relative axis around which each tile flips",
+                    0,
+                    &TILE_AXES,
+                ),
+                ParamDescriptor::double(
+                    "perspective",
+                    "Perspective",
+                    "Camera perspective depth factor",
+                    0.55,
+                    0.1,
+                    1.5,
+                ),
+                ParamDescriptor::double(
+                    "lighting",
+                    "Lighting",
+                    "Directional shading strength on turning tiles",
+                    0.35,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let p = params.get_double("Transition", 0.0, 0.0, 1.0);
+        if p <= 1e-6 {
+            Some(IdentityClip::SourceFrom)
+        } else if p >= 1.0 - 1e-6 {
+            Some(IdentityClip::SourceTo)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(from_img) = inputs.source_from else {
+            return Err(CoreError::MissingInputClip("SourceFrom"));
+        };
+        let Some(to_img) = inputs.source_to else {
+            return Err(CoreError::MissingInputClip("SourceTo"));
+        };
+        let progress = params.get_double("Transition", 0.0, 0.0, 1.0) as f32;
+        if progress <= 1e-6 {
+            return output.copy_from(from_img);
+        }
+        if progress >= 1.0 - 1e-6 {
+            return output.copy_from(to_img);
+        }
+
+        let cols = params.get_int("columns", 6, 2, 12) as u32;
+        let rows = params.get_int("rows", 4, 2, 10) as u32;
+        let [ox, oy] = params.get_point2d("origin", [0.0, 0.5], [0.0, 0.0], [1.0, 1.0]);
+        let spread = params.get_double("spread", 0.5, 0.0, 0.75) as f32;
+        let axis_idx = params.get_choice("axis", 0, TILE_AXES.len());
+        let perspective = params.get_double("perspective", 0.55, 0.1, 1.5) as f32;
+        let lighting = params.get_double("lighting", 0.35, 0.0, 1.0) as f32;
+
+        let rot_axis = if axis_idx == 1 {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+        let inv_cols = 1.0 / cols as f32;
+        let inv_rows = 1.0 / rows as f32;
+        let mut max_d = 1e-4_f32;
+        for &cx in &[0.0_f32, 1.0] {
+            for &cy in &[0.0_f32, 1.0] {
+                let d = ((cx - ox) * (cx - ox) + (cy - oy) * (cy - oy)).sqrt();
+                max_d = max_d.max(d);
+            }
+        }
+        let duration = (1.0 - spread).max(0.15);
+
+        let mut quads = Vec::with_capacity((cols * rows * 2) as usize);
+        for r in 0..rows {
+            let v0 = r as f32 * inv_rows;
+            let v1 = (r + 1) as f32 * inv_rows;
+            let cy = (v0 + v1) * 0.5;
+            for c in 0..cols {
+                let u0 = c as f32 * inv_cols;
+                let u1 = (c + 1) as f32 * inv_cols;
+                let cx = (u0 + u1) * 0.5;
+                let dist = ((cx - ox) * (cx - ox) + (cy - oy) * (cy - oy)).sqrt();
+                let delay = spread * (dist / max_d);
+                let local_p = safe_clamp_f32((progress - delay) / duration, 0.0, 1.0);
+                push_flip_tile(
+                    &mut quads,
+                    [u0, v0, u1, v1],
+                    rot_axis,
+                    1.0,
+                    local_p,
+                    0.2,
+                    lighting,
+                );
+            }
+        }
+
+        let cam = PinholeCamera::from_perspective(perspective, 0.0);
+        output.resize_clear(from_img.width(), from_img.height())?;
+        render_quads(&quads, cam, from_img, to_img, output, ctx.abort)
     }
 }
 
@@ -355,7 +523,11 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
 /// Instantiates every plugin in the 3D Transitions suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
-    vec![Box::new(CubeSpinTransition), Box::new(PanelFlipTransition)]
+    vec![
+        Box::new(CubeSpinTransition),
+        Box::new(PanelFlipTransition),
+        Box::new(TileCascadeTransition),
+    ]
 }
 
 bulldog_ofx::register_ofx_suite!(
@@ -372,6 +544,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(PanelFlipTransition)
+    ),
+    (
+        TRANSITIONS_3D_TILE_CASCADE,
+        c"br.com.bulldog.complements.transitions_3d.tile_cascade",
+        1,
+        0,
+        || Box::new(TileCascadeTransition)
     ),
 );
 
@@ -562,5 +741,59 @@ mod tests {
             assert!(right.r > left.r + 0.4, "axis {axis} mirrored X");
             assert!(top.g > bottom.g + 0.4, "axis {axis} flipped Y");
         }
+    }
+
+    #[test]
+    fn tile_cascade_propagates_wave_from_origin_and_respects_endpoints() {
+        use bulldog_core::{BackendKind, NeverAbort, RectD, RectI, Rgba32F};
+
+        let mut params = ParamSet::defaults_from(&TileCascadeTransition.descriptor().params);
+        assert_eq!(
+            TileCascadeTransition.is_identity(&params, 0.0),
+            Some(IdentityClip::SourceFrom)
+        );
+        params.insert("Transition", ParamValue::Double(1.0));
+        assert_eq!(
+            TileCascadeTransition.is_identity(&params, 0.0),
+            Some(IdentityClip::SourceTo)
+        );
+
+        let (w, h) = (32u32, 24u32);
+        let mut pool = BufferPool::new();
+        let mut from = pool.acquire(w, h).unwrap();
+        let mut to = pool.acquire(w, h).unwrap();
+        from.pixels_mut().fill(Rgba32F::new(1.0, 0.1, 0.1, 1.0));
+        to.pixels_mut().fill(Rgba32F::new(0.1, 0.2, 0.9, 1.0));
+
+        // Wave starts at left (0, 0.5): at t=0.45 left tile already flipped to blue, right still red.
+        params.insert("Transition", ParamValue::Double(0.45));
+        params.insert("spread", ParamValue::Double(0.6));
+        let ctx = RenderContext {
+            frame_time: 10.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, w as i32, h as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(w), f64::from(h)),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: None,
+            source_from: Some(&from),
+            source_to: Some(&to),
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        TileCascadeTransition
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+
+        let left = out.get_pixel(2, h / 2).unwrap();
+        let right = out.get_pixel(w - 3, h / 2).unwrap();
+        assert!(left.b > left.r, "left tile should show incoming: {left:?}");
+        assert!(
+            right.r > right.b,
+            "right tile should still show outgoing: {right:?}"
+        );
     }
 }

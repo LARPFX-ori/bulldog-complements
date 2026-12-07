@@ -932,6 +932,406 @@ impl EffectPlugin for RadialBeamsEffect {
     }
 }
 
+/// OpenFX identifier for the Sapphirus Star Glint optical diffraction starburst effect.
+pub const STAR_GLINT_ID: &str = "br.com.bulldog.complements.sapphirus.star_glint";
+
+const MAX_GLINT_LEN_PX: f32 = 384.0;
+const STAR_POINT_MODES: [&str; 3] = ["4-Point", "6-Point", "8-Point"];
+const DEFAULT_GLINT_TINT: [f64; 4] = [1.0, 0.96, 0.9, 1.0];
+
+fn kawase_streak_pass(
+    src: &LinearFrame,
+    dst: &mut LinearFrame,
+    step: (f32, f32),
+    att: f32,
+    dispersion: f32,
+    accumulate: bool,
+    abort: &dyn bulldog_core::AbortCheck,
+) -> CoreResult<()> {
+    let width = src.width();
+    let height = src.height();
+    let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+    let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+    let w1 = att;
+    let w2 = att * att;
+    let w3 = w2 * att;
+    let weights = [1.0_f32, w1, w2, w3];
+    let pass_norm = safe_div_f32(1.0, 1.0 + 0.45 * (w1 + w2 + w3), 1.0);
+    let (step_u, step_v) = step;
+    let disperse = dispersion > 1e-5;
+    let r_scale = 1.0 + 0.22 * dispersion;
+    let b_scale = 1.0 - 0.22 * dispersion;
+
+    render_rows_parallel(dst, abort, |y, out_row| {
+        let v = (y as f32 + 0.5) * inv_h;
+        for (x, o) in out_row.iter_mut().enumerate() {
+            let u = (x as f32 + 0.5) * inv_w;
+            let (mut acc_r, mut acc_g, mut acc_b) = (0.0_f32, 0.0_f32, 0.0_f32);
+            for (k, &w) in weights.iter().enumerate() {
+                let kf = k as f32;
+                if disperse && k > 0 {
+                    let sr = src
+                        .sample_bilinear(
+                            u - step_u * kf * r_scale,
+                            v - step_v * kf * r_scale,
+                            false,
+                        )
+                        .r
+                        .max(0.0);
+                    let sg = src
+                        .sample_bilinear(u - step_u * kf, v - step_v * kf, false)
+                        .g
+                        .max(0.0);
+                    let sb = src
+                        .sample_bilinear(
+                            u - step_u * kf * b_scale,
+                            v - step_v * kf * b_scale,
+                            false,
+                        )
+                        .b
+                        .max(0.0);
+                    acc_r += sr * w;
+                    acc_g += sg * w;
+                    acc_b += sb * w;
+                } else {
+                    let s = src.sample_bilinear(u - step_u * kf, v - step_v * kf, false);
+                    acc_r += s.r.max(0.0) * w;
+                    acc_g += s.g.max(0.0) * w;
+                    acc_b += s.b.max(0.0) * w;
+                }
+            }
+            let nr = sanitize_f32(acc_r * pass_norm, 0.0).max(0.0);
+            let ng = sanitize_f32(acc_g * pass_norm, 0.0).max(0.0);
+            let nb = sanitize_f32(acc_b * pass_norm, 0.0).max(0.0);
+            if accumulate {
+                *o = Rgba32F::new(o.r + nr, o.g + ng, o.b + nb, 1.0);
+            } else {
+                *o = Rgba32F::new(nr, ng, nb, 1.0);
+            }
+        }
+    })
+}
+
+/// Linear-light optical aperture diffraction starburst with spectral chromatic dispersion.
+#[derive(Debug, Default)]
+pub struct StarGlintEffect;
+
+impl StarGlintEffect {
+    fn glint_padding(rect: RectD, params: &ParamSet) -> f64 {
+        let intensity = params.get_double("intensity", 1.2, 0.0, 5.0);
+        let length = params.get_double("length", 0.12, 0.0, 0.5);
+        if intensity <= 1e-6 || length <= 1e-6 {
+            return 0.0;
+        }
+        let ref_dim = rect.width().min(rect.height()).max(1.0);
+        (length * ref_dim).min(f64::from(MAX_GLINT_LEN_PX))
+    }
+}
+
+impl EffectPlugin for StarGlintEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: STAR_GLINT_ID.to_owned(),
+            label: "Bulldog Star Glint".to_owned(),
+            grouping: "Bulldog Sapphirus".to_owned(),
+            description: "Optical aperture diffraction starburst casting symmetric light spikes with spectral chromatic dispersion from bright highlights.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "threshold",
+                    "Threshold",
+                    "Linear luminance threshold above which highlights emit diffraction spikes",
+                    0.72,
+                    0.0,
+                    4.0,
+                ),
+                ParamDescriptor::double(
+                    "intensity",
+                    "Intensity",
+                    "Overall starburst emission gain (0 = off)",
+                    1.2,
+                    0.0,
+                    5.0,
+                ),
+                ParamDescriptor::double(
+                    "length",
+                    "Spike Length",
+                    "Half-length of each diffraction spike normalized to the shorter frame dimension",
+                    0.12,
+                    0.0,
+                    0.5,
+                ),
+                ParamDescriptor::choice(
+                    "points",
+                    "Star Points",
+                    "Number of diffraction star spikes around each specular highlight",
+                    1,
+                    &STAR_POINT_MODES,
+                ),
+                ParamDescriptor::double(
+                    "angle_deg",
+                    "Angle",
+                    "Rotation angle of the diffraction star axes in degrees",
+                    15.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::double(
+                    "dispersion",
+                    "Spectral Dispersion",
+                    "Prismatic wavelength spread along each diffraction spike",
+                    0.35,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::rgba(
+                    "tint",
+                    "Tint",
+                    "Linear color multiplier applied to starburst emission",
+                    DEFAULT_GLINT_TINT,
+                ),
+                ParamDescriptor::choice(
+                    "blend_mode",
+                    "Blend Mode",
+                    "How diffraction spikes composite over the source frame",
+                    0,
+                    &BEAM_BLEND_MODES,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let intensity = params.get_double("intensity", 1.2, 0.0, 5.0);
+        let length = params.get_double("length", 0.12, 0.0, 0.5);
+        (intensity <= 1e-6 || length <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn region_of_definition(&self, src_rod: RectD, params: &ParamSet, _frame_time: f64) -> RectD {
+        let pad = Self::glint_padding(src_rod, params);
+        src_rod.expand(pad, pad)
+    }
+
+    fn regions_of_interest(
+        &self,
+        render_window: RectD,
+        params: &ParamSet,
+        _frame_time: f64,
+    ) -> RectD {
+        let pad = Self::glint_padding(render_window, params);
+        render_window.expand(pad, pad)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let threshold = params.get_double("threshold", 0.72, 0.0, 4.0) as f32;
+        let intensity = params.get_double("intensity", 1.2, 0.0, 5.0) as f32;
+        let length_norm = params.get_double("length", 0.12, 0.0, 0.5) as f32;
+        let points_choice = params.get_choice("points", 1, STAR_POINT_MODES.len());
+        let angle_rad = (params.get_double("angle_deg", 15.0, -180.0, 180.0) as f32).to_radians();
+        let dispersion = params.get_double("dispersion", 0.35, 0.0, 1.0) as f32;
+        let [tr, tg, tb, _] = params.get_rgba("tint", DEFAULT_GLINT_TINT);
+        let screen_blend = params.get_choice("blend_mode", 0, BEAM_BLEND_MODES.len()) == 1;
+
+        if intensity <= 1e-6 || length_norm <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let width = src.width();
+        let height = src.height();
+        let min_dim = (width as f32).min(height as f32);
+        let length_px = (length_norm * min_dim).clamp(0.0, MAX_GLINT_LEN_PX);
+        if length_px < 0.5 {
+            return output.copy_from(src);
+        }
+
+        let ray_count: usize = match points_choice {
+            0 => 4,
+            2 => 8,
+            _ => 6,
+        };
+        let passes: u32 = if length_px <= 63.0 { 3 } else { 4 };
+        let total_steps = (4_u32.pow(passes) - 1) as f32;
+        let base_step = (length_px / total_steps).max(0.5);
+        let per_step_decay = 0.04_f32.powf(1.0 / total_steps);
+
+        let mut hi = pool.acquire(width, height)?;
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        // Stage 1: Extract linear thresholded highlight radiance (alpha = 1.0 for clean filtering).
+        let hi_res = render_rows_parallel(&mut hi, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            for (s, o) in s_row.iter().zip(out_row.iter_mut()) {
+                let p = s.sanitized();
+                if p.a <= 1e-6 {
+                    *o = Rgba32F::new(0.0, 0.0, 0.0, 1.0);
+                    continue;
+                }
+                let luma = p.luma_rec709().max(0.0);
+                let excess = (luma - threshold).max(0.0);
+                if excess <= 1e-6 {
+                    *o = Rgba32F::new(0.0, 0.0, 0.0, 1.0);
+                } else {
+                    let gain = (excess / luma) * p.a;
+                    *o = Rgba32F::new(
+                        sanitize_f32(p.r.max(0.0) * gain, 0.0).max(0.0),
+                        sanitize_f32(p.g.max(0.0) * gain, 0.0).max(0.0),
+                        sanitize_f32(p.b.max(0.0) * gain, 0.0).max(0.0),
+                        1.0,
+                    );
+                }
+            }
+        });
+        if let Err(err) = hi_res {
+            pool.release(hi);
+            return Err(err);
+        }
+
+        let mut ping = match pool.acquire(width, height) {
+            Ok(f) => f,
+            Err(err) => {
+                pool.release(hi);
+                return Err(err);
+            }
+        };
+        let mut pong = match pool.acquire(width, height) {
+            Ok(f) => f,
+            Err(err) => {
+                pool.release(hi);
+                pool.release(ping);
+                return Err(err);
+            }
+        };
+        let mut accum = match pool.acquire(width, height) {
+            Ok(f) => f,
+            Err(err) => {
+                pool.release(hi);
+                pool.release(ping);
+                pool.release(pong);
+                return Err(err);
+            }
+        };
+        accum.pixels_mut().fill(Rgba32F::new(0.0, 0.0, 0.0, 1.0));
+
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+
+        // Stage 2: Multi-pass Kawase exponential directional convolution per diffraction ray.
+        let mut streak_res = Ok(());
+        'rays: for ray in 0..ray_count {
+            let theta = angle_rad + TAU * (ray as f32) / (ray_count as f32);
+            let (sin_t, cos_t) = theta.sin_cos();
+
+            for p in 0..passes {
+                let stride_mul = 4_u32.pow(p) as f32;
+                let step_px = base_step * stride_mul;
+                let step = (cos_t * step_px * inv_w, sin_t * step_px * inv_h);
+                let att = per_step_decay.powf(stride_mul);
+                let is_last = p + 1 == passes;
+                let pass_disp = if is_last { dispersion } else { 0.0 };
+
+                let res = if p == 0 {
+                    kawase_streak_pass(&hi, &mut ping, step, att, pass_disp, false, ctx.abort)
+                } else if is_last {
+                    let read_buf = if p % 2 == 1 { &ping } else { &pong };
+                    kawase_streak_pass(read_buf, &mut accum, step, att, pass_disp, true, ctx.abort)
+                } else if p % 2 == 1 {
+                    kawase_streak_pass(&ping, &mut pong, step, att, pass_disp, false, ctx.abort)
+                } else {
+                    kawase_streak_pass(&pong, &mut ping, step, att, pass_disp, false, ctx.abort)
+                };
+                if let Err(err) = res {
+                    streak_res = Err(err);
+                    break 'rays;
+                }
+            }
+        }
+        pool.release(hi);
+        pool.release(ping);
+        pool.release(pong);
+        if let Err(err) = streak_res {
+            pool.release(accum);
+            return Err(err);
+        }
+
+        if let Err(err) = output.resize_clear(width, height) {
+            pool.release(accum);
+            return Err(err);
+        }
+
+        // Stage 3: Composite linear diffraction starburst over source with alpha preservation.
+        let gain_scale = safe_div_f32(intensity, (ray_count as f32 * 0.5).sqrt(), intensity);
+        let accum_pixels = accum.pixels();
+        let comp_res = render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            let Some(a_row) = accum_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            for ((s, g), o) in s_row.iter().zip(a_row.iter()).zip(out_row.iter_mut()) {
+                let gr = sanitize_f32(g.r.max(0.0) * gain_scale * tr, 0.0).max(0.0);
+                let gg = sanitize_f32(g.g.max(0.0) * gain_scale * tg, 0.0).max(0.0);
+                let gb = sanitize_f32(g.b.max(0.0) * gain_scale * tb, 0.0).max(0.0);
+
+                let clean = s.sanitized();
+                let (base_r, base_g, base_b) = if clean.a <= 1e-6 {
+                    (0.0, 0.0, 0.0)
+                } else {
+                    (
+                        clean.r.max(0.0) * clean.a,
+                        clean.g.max(0.0) * clean.a,
+                        clean.b.max(0.0) * clean.a,
+                    )
+                };
+                let (pre_r, pre_g, pre_b) = if screen_blend {
+                    let screen = |a: f32, b_ch: f32| {
+                        let sa = safe_clamp_f32(a, 0.0, 1.0);
+                        let sb = safe_clamp_f32(b_ch, 0.0, 1.0);
+                        let hdr = (a - 1.0).max(0.0) + (b_ch - 1.0).max(0.0);
+                        1.0 - (1.0 - sa) * (1.0 - sb) + hdr
+                    };
+                    (screen(base_r, gr), screen(base_g, gg), screen(base_b, gb))
+                } else {
+                    (base_r + gr, base_g + gg, base_b + gb)
+                };
+
+                let glint_alpha = safe_clamp_f32(gr.max(gg).max(gb), 0.0, 1.0);
+                let out_a = safe_clamp_f32(clean.a + glint_alpha * (1.0 - clean.a), 0.0, 1.0);
+                if out_a <= 1e-6 {
+                    *o = Rgba32F::TRANSPARENT;
+                } else {
+                    let inv_a = 1.0 / out_a;
+                    *o = Rgba32F::new(
+                        sanitize_f32(pre_r * inv_a, 0.0).max(0.0),
+                        sanitize_f32(pre_g * inv_a, 0.0).max(0.0),
+                        sanitize_f32(pre_b * inv_a, 0.0).max(0.0),
+                        out_a,
+                    );
+                }
+            }
+        });
+        pool.release(accum);
+        comp_res
+    }
+}
+
 /// Returns static descriptors for every plugin in the Sapphirus suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -949,6 +1349,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(StrayLightEffect),
         Box::new(ChromaticSplitEffect),
         Box::new(RadialBeamsEffect),
+        Box::new(StarGlintEffect),
     ]
 }
 
@@ -980,6 +1381,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(RadialBeamsEffect)
+    ),
+    (
+        SAPPHIRUS_STAR_GLINT,
+        c"br.com.bulldog.complements.sapphirus.star_glint",
+        1,
+        0,
+        || Box::new(StarGlintEffect)
     ),
 );
 
@@ -1272,5 +1680,77 @@ mod tests {
         );
         // Opposite side of origin stays dark and transparent.
         assert_eq!(out.get_pixel(2, 16).unwrap(), Rgba32F::TRANSPARENT);
+    }
+
+    #[test]
+    fn star_glint_casts_symmetric_dispersed_spikes_expands_rod_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = StarGlintEffect;
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&params, 0.0), None);
+        let base_rod = RectD::new(0.0, 0.0, 100.0, 100.0);
+        let expanded = effect.region_of_definition(base_rod, &params, 0.0);
+        assert!(expanded.width() > base_rod.width());
+
+        params.insert("intensity", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&params, 0.0), Some(IdentityClip::Source));
+
+        // 48x48 transparent frame with a bright specular star patch at center (24, 24).
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(48, 48).unwrap();
+        src.pixels_mut().fill(Rgba32F::TRANSPARENT);
+        for y in 23..=25u32 {
+            for x in 23..=25u32 {
+                src.set_pixel(x, y, Rgba32F::new(3.0, 3.0, 3.0, 1.0));
+            }
+        }
+
+        let mut active = ParamSet::defaults_from(&effect.descriptor().params);
+        active.insert("points", ParamValue::Choice(0)); // 4-Point axis-aligned cross at 0 deg
+        active.insert("angle_deg", ParamValue::Double(0.0));
+        active.insert("length", ParamValue::Double(0.4));
+        active.insert("intensity", ParamValue::Double(2.0));
+        active.insert("dispersion", ParamValue::Double(0.8));
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: bulldog_core::RectI::new(0, 0, 48, 48),
+            rod: RectD::new(0.0, 0.0, 48.0, 48.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out, &active, &ctx, &mut pool)
+            .unwrap();
+
+        // Spikes illuminate horizontal & vertical arms symmetrically while off-axis corners stay dark.
+        let right_arm = out.get_pixel(34, 24).unwrap();
+        let left_arm = out.get_pixel(14, 24).unwrap();
+        let top_arm = out.get_pixel(24, 34).unwrap();
+        let diag_empty = out.get_pixel(36, 36).unwrap();
+        assert!(
+            right_arm.r > 0.1 && left_arm.r > 0.1 && top_arm.r > 0.1,
+            "arms: R={right_arm:?} L={left_arm:?} T={top_arm:?}"
+        );
+        assert!(
+            diag_empty.a < 0.01,
+            "expected dark diagonal: {diag_empty:?}"
+        );
+        // Positive chromatic dispersion spreads red farther outward than blue along the spike tip.
+        let far_arm = out.get_pixel(40, 24).unwrap();
+        assert!(
+            far_arm.r > far_arm.b,
+            "expected spectral dispersion (R > B) at tip: {far_arm:?}"
+        );
     }
 }

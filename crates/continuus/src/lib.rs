@@ -12,9 +12,9 @@
 
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs,
-    normalized_radius_to_pixels, render_rows_parallel,
+    BufferPool, ColorSpace, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin,
+    IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs,
+    Rgba32F, normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32,
 };
 
 /// OpenFX identifier for the Continuus Soft Blur effect.
@@ -134,6 +134,117 @@ impl EffectPlugin for SoftBlurEffect {
     }
 }
 
+/// OpenFX identifier for the Continuus Brightness Matte effect.
+pub const BRIGHTNESS_MATTE_ID: &str = "br.com.bulldog.complements.continuus.brightness_matte";
+
+/// Keeps pixels brighter than `threshold` (perceptual 0..1) with a `softness` ramp on both
+/// sides; `invert` keeps the darker pixels instead. Only alpha changes.
+#[inline]
+#[must_use]
+pub fn brightness_matte(px: Rgba32F, threshold: f32, softness: f32, invert: bool) -> Rgba32F {
+    let p = px.sanitized();
+    let luma = p.luma_rec709().max(0.0);
+    let level = safe_clamp_f32(
+        Rgba32F::new(luma, luma, luma, 1.0)
+            .from_linear(ColorSpace::Srgb)
+            .r,
+        0.0,
+        1.0,
+    );
+    let keep = if softness <= 1e-6 {
+        if level >= threshold { 1.0 } else { 0.0 }
+    } else {
+        let t = safe_clamp_f32((level - threshold + softness) / (2.0 * softness), 0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let keep = if invert { 1.0 - keep } else { keep };
+    let a = p.a * keep;
+    if a <= 1e-6 {
+        Rgba32F::TRANSPARENT
+    } else {
+        Rgba32F::new(p.r, p.g, p.b, a)
+    }
+}
+
+/// Builds transparency from image brightness (keeps highlights or, inverted, shadows).
+#[derive(Debug, Default)]
+pub struct BrightnessMatteEffect;
+
+impl EffectPlugin for BrightnessMatteEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: BRIGHTNESS_MATTE_ID.to_owned(),
+            label: "Bulldog Brightness Matte".to_owned(),
+            grouping: "Bulldog Continuus".to_owned(),
+            description: "Makes pixels transparent by brightness, keeping highlights (or shadows when inverted) with a soft edge.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "threshold",
+                    "Threshold",
+                    "Perceptual brightness where pixels start to be kept (0 = keep everything)",
+                    0.2,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "softness",
+                    "Softness",
+                    "Width of the soft transition around the threshold",
+                    0.05,
+                    0.0,
+                    0.5,
+                ),
+                ParamDescriptor::boolean(
+                    "invert",
+                    "Invert",
+                    "Keep the dark pixels instead of the bright ones",
+                    false,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let threshold = params.get_double("threshold", 0.2, 0.0, 1.0);
+        let softness = params.get_double("softness", 0.05, 0.0, 0.5);
+        let invert = params.get_bool("invert", false);
+        (threshold <= 1e-6 && softness <= 1e-6 && !invert).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let threshold = params.get_double("threshold", 0.2, 0.0, 1.0) as f32;
+        let softness = params.get_double("softness", 0.05, 0.0, 0.5) as f32;
+        let invert = params.get_bool("invert", false);
+        let width = src.width();
+        output.resize_clear(width, src.height())?;
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            if let Some(s_row) = src_pixels.get(start..start + w_usize) {
+                for (s, o) in s_row.iter().zip(out_row.iter_mut()) {
+                    *o = brightness_matte(*s, threshold, softness, invert);
+                }
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Continuus suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -146,16 +257,25 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
 /// Instantiates every plugin in the Continuus suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
-    vec![Box::new(SoftBlurEffect)]
+    vec![Box::new(SoftBlurEffect), Box::new(BrightnessMatteEffect)]
 }
 
-bulldog_ofx::register_ofx_suite!((
-    CONTINUUS_SOFT_BLUR,
-    c"br.com.bulldog.complements.continuus.soft_blur",
-    1,
-    0,
-    || Box::new(SoftBlurEffect)
-),);
+bulldog_ofx::register_ofx_suite!(
+    (
+        CONTINUUS_SOFT_BLUR,
+        c"br.com.bulldog.complements.continuus.soft_blur",
+        1,
+        0,
+        || Box::new(SoftBlurEffect)
+    ),
+    (
+        CONTINUUS_BRIGHTNESS_MATTE,
+        c"br.com.bulldog.complements.continuus.brightness_matte",
+        1,
+        0,
+        || Box::new(BrightnessMatteEffect)
+    ),
+);
 
 #[cfg(test)]
 #[allow(unsafe_code)]
@@ -171,10 +291,11 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 1);
+        assert_eq!(ofx_plugin_count(), 2);
         assert!(!ofx_plugin(0).is_null());
         assert!(ofx_plugin(-1).is_null());
-        assert!(ofx_plugin(1).is_null());
+        assert!(!ofx_plugin(1).is_null());
+        assert!(ofx_plugin(2).is_null());
     }
 
     #[test]
@@ -335,5 +456,52 @@ mod tests {
         assert!(alpha(pad as u32 - 1, mid) > 0);
         assert!(alpha(pad as u32 - 1, mid) < alpha(pad as u32 + 1, mid));
         assert!(alpha(0, 0) < alpha(pad as u32 - 1, mid));
+    }
+
+    #[test]
+    fn brightness_matte_keeps_bright_drops_dark_with_soft_edge() {
+        let px = |v: f32| Rgba32F::new(v, v, v, 1.0);
+        // Linear 0.214 is perceptual 0.5.
+        assert_eq!(
+            brightness_matte(px(0.0), 0.5, 0.05, false),
+            Rgba32F::TRANSPARENT
+        );
+        assert!((brightness_matte(px(1.0), 0.5, 0.05, false).a - 1.0).abs() < 1e-6);
+        let edge = brightness_matte(px(0.214_041), 0.5, 0.05, false);
+        assert!((edge.a - 0.5).abs() < 1e-3, "{edge:?}");
+        // Color is untouched; only alpha moves, and existing alpha is respected.
+        let kept = brightness_matte(Rgba32F::new(0.9, 0.5, 0.2, 0.5), 0.1, 0.0, false);
+        assert_eq!(kept, Rgba32F::new(0.9, 0.5, 0.2, 0.5));
+        // Invert keeps the darks.
+        assert!((brightness_matte(px(0.0), 0.5, 0.05, true).a - 1.0).abs() < 1e-6);
+        assert_eq!(
+            brightness_matte(px(1.0), 0.5, 0.05, true),
+            Rgba32F::TRANSPARENT
+        );
+    }
+
+    #[test]
+    fn brightness_matte_identity_and_hostile_pixels() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+        let mut params = ParamSet::defaults_from(&BrightnessMatteEffect.descriptor().params);
+        assert_eq!(BrightnessMatteEffect.is_identity(&params, 0.0), None);
+        params.insert("threshold".to_owned(), ParamValue::Double(0.0));
+        params.insert("softness".to_owned(), ParamValue::Double(0.0));
+        assert_eq!(
+            BrightnessMatteEffect.is_identity(&params, 0.0),
+            Some(IdentityClip::Source)
+        );
+        params.insert("invert".to_owned(), ParamValue::Bool(true));
+        assert_eq!(BrightnessMatteEffect.is_identity(&params, 0.0), None);
+
+        let nan = brightness_matte(
+            Rgba32F::new(f32::NAN, f32::INFINITY, -1.0, 1.0),
+            0.3,
+            0.1,
+            false,
+        );
+        for c in [nan.r, nan.g, nan.b, nan.a] {
+            assert!(c.is_finite(), "{nan:?}");
+        }
     }
 }

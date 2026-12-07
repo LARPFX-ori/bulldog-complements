@@ -342,6 +342,94 @@ impl EffectPlugin for PatternRevealTransition {
     }
 }
 
+/// OpenFX identifier for the Universum Pixel Blocks effect.
+pub const PIXEL_BLOCKS_ID: &str = "br.com.bulldog.complements.universum.pixel_blocks";
+
+/// Replaces the image with flat blocks, each holding the average color of the pixels it covers.
+#[derive(Debug, Default)]
+pub struct PixelBlocksEffect;
+
+impl EffectPlugin for PixelBlocksEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: PIXEL_BLOCKS_ID.to_owned(),
+            label: "Bulldog Pixel Blocks".to_owned(),
+            grouping: "Bulldog Universum".to_owned(),
+            description: "Coarse pixel look: flat square blocks holding the average color of the area they cover.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![ParamDescriptor::double(
+                "block_size",
+                "Block Size",
+                "Block width as a fraction of the frame width (0 = off)",
+                0.02,
+                0.0,
+                0.25,
+            )],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("block_size", 0.02, 0.0, 0.25) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let (width, height) = (src.width(), src.height());
+        let size = params.get_double("block_size", 0.02, 0.0, 0.25) as f32;
+        let block = (size * width as f32).round().max(1.0) as u32;
+        let (cols, rows) = (width.div_ceil(block), height.div_ceil(block));
+
+        // Premultiplied block averages, so transparent pixels do not darken their neighbors.
+        let mut averages = pool.acquire(cols, rows)?;
+        for by in 0..rows {
+            if ctx.abort.is_aborted() {
+                pool.release(averages);
+                return Err(CoreError::Aborted);
+            }
+            for bx in 0..cols {
+                let (mut sum, mut count) = (Rgba32F::TRANSPARENT, 0.0_f32);
+                for y in by * block..((by + 1) * block).min(height) {
+                    let Some(row) = src.row(y) else { continue };
+                    let x0 = (bx * block) as usize;
+                    let x1 = ((bx + 1) * block).min(width) as usize;
+                    for px in row.get(x0..x1).unwrap_or_default() {
+                        let p = px.sanitized().premultiply();
+                        sum = Rgba32F::new(sum.r + p.r, sum.g + p.g, sum.b + p.b, sum.a + p.a);
+                        count += 1.0;
+                    }
+                }
+                let inv = safe_div_f32(1.0, count, 0.0);
+                let avg = Rgba32F::new(sum.r * inv, sum.g * inv, sum.b * inv, sum.a * inv);
+                averages.set_pixel(bx, by, avg.unpremultiply());
+            }
+        }
+
+        output.resize_clear(width, height)?;
+        let res = render_rows_parallel(output, ctx.abort, |y, out_row| {
+            if let Some(avg_row) = averages.row(y / block) {
+                for (x, o) in out_row.iter_mut().enumerate() {
+                    if let Some(avg) = avg_row.get(x / block as usize) {
+                        *o = *avg;
+                    }
+                }
+            }
+        });
+        pool.release(averages);
+        res
+    }
+}
+
 /// Returns static descriptors for every plugin in the Universum suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -357,6 +445,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
     vec![
         Box::new(SignalDriftEffect),
         Box::new(PatternRevealTransition),
+        Box::new(PixelBlocksEffect),
     ]
 }
 
@@ -374,6 +463,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(PatternRevealTransition)
+    ),
+    (
+        UNIVERSUM_PIXEL_BLOCKS,
+        c"br.com.bulldog.complements.universum.pixel_blocks",
+        1,
+        0,
+        || Box::new(PixelBlocksEffect)
     ),
 );
 
@@ -513,6 +609,80 @@ mod tests {
                     .iter()
                     .all(|p| p.r.is_finite() && p.b.is_finite())
             );
+        }
+    }
+
+    fn blocks(src: &LinearFrame, size: f64) -> LinearFrame {
+        let mut params = ParamSet::defaults_from(&PixelBlocksEffect.descriptor().params);
+        params.insert("block_size", ParamValue::Double(size));
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, src.width() as i32, src.height() as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(src.width()), f64::from(src.height())),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut pool = BufferPool::new();
+        let mut out = pool.acquire(1, 1).unwrap();
+        PixelBlocksEffect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn pixel_blocks_average_each_block() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+        let mut pool = BufferPool::new();
+        // 7x4 frame, 2 px blocks (0.25 * 7 rounds to 2): last column is a narrower edge block.
+        let mut src = pool.acquire(7, 4).unwrap();
+        for (i, px) in src.pixels_mut().iter_mut().enumerate() {
+            *px = Rgba32F::new(i as f32, 0.0, 0.0, 1.0);
+        }
+        let out = blocks(&src, 0.25);
+        // Block (0,0) covers indices 0,1,7,8 -> mean 4.
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            assert!((out.get_pixel(x, y).unwrap().r - 4.0).abs() < 1e-5);
+        }
+        // Edge block (3,0) covers indices 6 and 13 -> mean 9.5.
+        assert!((out.get_pixel(6, 1).unwrap().r - 9.5).abs() < 1e-5);
+
+        // Transparent pixels do not pull color toward black.
+        // 8 px wide at 0.25 -> 2 px blocks: an opaque pixel next to a transparent one.
+        let mut half = pool.acquire(8, 1).unwrap();
+        half.pixels_mut()[0] = Rgba32F::new(0.8, 0.4, 0.2, 1.0);
+        half.pixels_mut()[1] = Rgba32F::TRANSPARENT;
+        let avg = blocks(&half, 0.25).get_pixel(1, 0).unwrap();
+        assert!(
+            (avg.r - 0.8).abs() < 1e-5 && (avg.a - 0.5).abs() < 1e-5,
+            "{avg:?}"
+        );
+    }
+
+    #[test]
+    fn pixel_blocks_identity_and_hostile_frames() {
+        let mut params = ParamSet::defaults_from(&PixelBlocksEffect.descriptor().params);
+        assert_eq!(PixelBlocksEffect.is_identity(&params, 0.0), None);
+        params.insert("block_size", ParamValue::Double(0.0));
+        assert_eq!(
+            PixelBlocksEffect.is_identity(&params, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let mut pool = BufferPool::new();
+        let mut tiny = pool.acquire(1, 1).unwrap();
+        tiny.pixels_mut()[0] = Rgba32F::new(f32::NAN, f32::INFINITY, 0.3, 1.0);
+        let px = blocks(&tiny, 0.25).get_pixel(0, 0).unwrap();
+        for c in [px.r, px.g, px.b, px.a] {
+            assert!(c.is_finite(), "{px:?}");
         }
     }
 }

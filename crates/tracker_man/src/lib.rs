@@ -332,6 +332,259 @@ impl EffectPlugin for LensUndistortEffect {
     }
 }
 
+/// OpenFX identifier for the TrackerMan Corner Insert effect.
+pub const CORNER_INSERT_ID: &str = "br.com.bulldog.complements.tracker_man.corner_insert";
+
+/// Exact 3x3 projective homography mapping normalized frame coordinates in `f64`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Homography {
+    m: [[f64; 3]; 3],
+}
+
+impl Homography {
+    /// Solves the projective homography mapping the unit square `[0, 1]^2` onto the
+    /// quadrilateral `(bottom_left, bottom_right, top_right, top_left)`.
+    #[must_use]
+    pub fn unit_square_to_quad(
+        p0: [f32; 2],
+        p1: [f32; 2],
+        p2: [f32; 2],
+        p3: [f32; 2],
+    ) -> Option<Self> {
+        let (x0, y0) = (f64::from(p0[0]), f64::from(p0[1]));
+        let (x1, y1) = (f64::from(p1[0]), f64::from(p1[1]));
+        let (x2, y2) = (f64::from(p2[0]), f64::from(p2[1]));
+        let (x3, y3) = (f64::from(p3[0]), f64::from(p3[1]));
+
+        let dx1 = x1 - x2;
+        let dy1 = y1 - y2;
+        let dx2 = x3 - x2;
+        let dy2 = y3 - y2;
+        let sx = x0 - x1 + x2 - x3;
+        let sy = y0 - y1 + y2 - y3;
+
+        let det = dx1 * dy2 - dx2 * dy1;
+        if !det.is_finite() || det.abs() <= 1e-10 {
+            return None;
+        }
+        let g = (sx * dy2 - dx2 * sy) / det;
+        let h = (dx1 * sy - sx * dy1) / det;
+        let a = x1 - x0 + g * x1;
+        let b = x3 - x0 + h * x3;
+        let d = y1 - y0 + g * y1;
+        let e = y3 - y0 + h * y3;
+
+        let m = [[a, b, x0], [d, e, y0], [g, h, 1.0]];
+        if m.iter().flatten().all(|v| v.is_finite()) {
+            Some(Self { m })
+        } else {
+            None
+        }
+    }
+
+    /// Computes the exact inverse homography via the 3x3 adjugate matrix.
+    #[must_use]
+    pub fn inverse(&self) -> Option<Self> {
+        let [[a, b, c], [d, e, f], [g, h, i]] = self.m;
+        let c00 = e * i - f * h;
+        let c01 = c * h - b * i;
+        let c02 = b * f - c * e;
+        let c10 = f * g - d * i;
+        let c11 = a * i - c * g;
+        let c12 = c * d - a * f;
+        let c20 = d * h - e * g;
+        let c21 = b * g - a * h;
+        let c22 = a * e - b * d;
+
+        let det = a * c00 + b * c10 + c * c20;
+        if !det.is_finite() || det.abs() <= 1e-10 {
+            return None;
+        }
+        let inv_det = 1.0 / det;
+        Some(Self {
+            m: [
+                [c00 * inv_det, c01 * inv_det, c02 * inv_det],
+                [c10 * inv_det, c11 * inv_det, c12 * inv_det],
+                [c20 * inv_det, c21 * inv_det, c22 * inv_det],
+            ],
+        })
+    }
+
+    /// Evaluates the projective map at `(u, v)`, returning `None` behind the vanishing line.
+    #[inline]
+    #[must_use]
+    pub fn map_point(&self, u: f32, v: f32) -> Option<(f32, f32)> {
+        let uf = f64::from(u);
+        let vf = f64::from(v);
+        let w = self.m[2][0] * uf + self.m[2][1] * vf + self.m[2][2];
+        if !w.is_finite() || w <= 1e-5 {
+            return None;
+        }
+        let x = (self.m[0][0] * uf + self.m[0][1] * vf + self.m[0][2]) / w;
+        let y = (self.m[1][0] * uf + self.m[1][1] * vf + self.m[1][2]) / w;
+        if x.is_finite() && y.is_finite() {
+            Some((x as f32, y as f32))
+        } else {
+            None
+        }
+    }
+}
+
+/// Four-corner projective surface insert and plane rectification warp.
+#[derive(Debug, Default)]
+pub struct CornerInsertEffect;
+
+impl CornerInsertEffect {
+    fn corners_are_identity(params: &ParamSet) -> bool {
+        let bl = params.get_point2d("bottom_left", [0.0, 0.0], [-1.0, -1.0], [2.0, 2.0]);
+        let br = params.get_point2d("bottom_right", [1.0, 0.0], [-1.0, -1.0], [2.0, 2.0]);
+        let tl = params.get_point2d("top_left", [0.0, 1.0], [-1.0, -1.0], [2.0, 2.0]);
+        let tr = params.get_point2d("top_right", [1.0, 1.0], [-1.0, -1.0], [2.0, 2.0]);
+        let soft = params.get_double("edge_softness", 0.0, 0.0, 0.05);
+        let close =
+            |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).abs() <= 1e-6 && (p[1] - q[1]).abs() <= 1e-6;
+        soft <= 1e-6
+            && close(bl, [0.0, 0.0])
+            && close(br, [1.0, 0.0])
+            && close(tl, [0.0, 1.0])
+            && close(tr, [1.0, 1.0])
+    }
+}
+
+impl EffectPlugin for CornerInsertEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: CORNER_INSERT_ID.to_owned(),
+            label: "Bulldog Corner Insert".to_owned(),
+            grouping: "Bulldog TrackerMan".to_owned(),
+            description: "Exact 4-corner projective homography warp for planar surface inserts and perspective rectification.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::point2d(
+                    "bottom_left",
+                    "Bottom Left",
+                    "Normalized position of the bottom-left quadrilateral corner",
+                    [0.0, 0.0],
+                    [-1.0, -1.0],
+                    [2.0, 2.0],
+                ),
+                ParamDescriptor::point2d(
+                    "bottom_right",
+                    "Bottom Right",
+                    "Normalized position of the bottom-right quadrilateral corner",
+                    [1.0, 0.0],
+                    [-1.0, -1.0],
+                    [2.0, 2.0],
+                ),
+                ParamDescriptor::point2d(
+                    "top_left",
+                    "Top Left",
+                    "Normalized position of the top-left quadrilateral corner",
+                    [0.0, 1.0],
+                    [-1.0, -1.0],
+                    [2.0, 2.0],
+                ),
+                ParamDescriptor::point2d(
+                    "top_right",
+                    "Top Right",
+                    "Normalized position of the top-right quadrilateral corner",
+                    [1.0, 1.0],
+                    [-1.0, -1.0],
+                    [2.0, 2.0],
+                ),
+                ParamDescriptor::boolean(
+                    "invert",
+                    "Rectify (Unwarp)",
+                    "Unwarp the region inside the four source corners back to full frame",
+                    false,
+                ),
+                ParamDescriptor::double(
+                    "edge_softness",
+                    "Edge Softness",
+                    "Normalized smooth feather width along the quadrilateral border",
+                    0.0,
+                    0.0,
+                    0.05,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        Self::corners_are_identity(params).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+        if Self::corners_are_identity(params) {
+            return output.copy_from(src);
+        }
+
+        let bl = params.get_point2d("bottom_left", [0.0, 0.0], [-1.0, -1.0], [2.0, 2.0]);
+        let br = params.get_point2d("bottom_right", [1.0, 0.0], [-1.0, -1.0], [2.0, 2.0]);
+        let tl = params.get_point2d("top_left", [0.0, 1.0], [-1.0, -1.0], [2.0, 2.0]);
+        let tr = params.get_point2d("top_right", [1.0, 1.0], [-1.0, -1.0], [2.0, 2.0]);
+        let invert = params.get_bool("invert", false);
+        let soft = params.get_double("edge_softness", 0.0, 0.0, 0.05) as f32;
+
+        let Some(forward) = Homography::unit_square_to_quad(bl, br, tr, tl) else {
+            return Ok(());
+        };
+        let Some(sample_map) = (if invert {
+            Some(forward)
+        } else {
+            forward.inverse()
+        }) else {
+            return Ok(());
+        };
+
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            for (x, o) in out_row.iter_mut().enumerate() {
+                let u = (x as f32 + 0.5) * inv_w;
+                let Some((su, sv)) = sample_map.map_point(u, v) else {
+                    *o = Rgba32F::TRANSPARENT;
+                    continue;
+                };
+                if !(0.0..=1.0).contains(&su) || !(0.0..=1.0).contains(&sv) {
+                    *o = Rgba32F::TRANSPARENT;
+                    continue;
+                }
+                let mut px = src.sample_bilinear(su, sv, true);
+                if soft > 1e-6 {
+                    let edge_d = su.min(1.0 - su).min(sv).min(1.0 - sv);
+                    if edge_d < soft {
+                        let t = safe_clamp_f32(edge_d / soft, 0.0, 1.0);
+                        let mask = t * t * (3.0 - 2.0 * t);
+                        px.a *= mask;
+                        if px.a <= 1e-6 {
+                            px = Rgba32F::TRANSPARENT;
+                        }
+                    }
+                }
+                *o = px;
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the TrackerMan suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -347,6 +600,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
     vec![
         Box::new(PlanarTransformEffect),
         Box::new(LensUndistortEffect),
+        Box::new(CornerInsertEffect),
     ]
 }
 
@@ -364,6 +618,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(LensUndistortEffect)
+    ),
+    (
+        TRACKER_MAN_CORNER_INSERT,
+        c"br.com.bulldog.complements.tracker_man.corner_insert",
+        1,
+        0,
+        || Box::new(CornerInsertEffect)
     ),
 );
 
@@ -473,5 +734,119 @@ mod tests {
             .render(&inputs, &mut out_mirror, &undistort, &ctx, &mut pool)
             .unwrap();
         assert!((out_mirror.get_pixel(0, 0).unwrap().a - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn corner_insert_maps_trapezoid_rectifies_back_and_survives_degenerate_quads() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = CornerInsertEffect;
+        let defaults = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(
+            effect.is_identity(&defaults, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let (w, h) = (32u32, 32u32);
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(w, h).unwrap();
+        for y in 0..h {
+            for x in 0..w {
+                src.set_pixel(
+                    x,
+                    y,
+                    Rgba32F::new(
+                        (x as f32 + 0.5) / w as f32,
+                        (y as f32 + 0.5) / h as f32,
+                        0.75,
+                        1.0,
+                    ),
+                );
+            }
+        }
+
+        let mut warp = defaults.clone();
+        warp.insert("bottom_left", ParamValue::Point2D([0.15, 0.1]));
+        warp.insert("bottom_right", ParamValue::Point2D([0.85, 0.15]));
+        warp.insert("top_left", ParamValue::Point2D([0.25, 0.85]));
+        warp.insert("top_right", ParamValue::Point2D([0.75, 0.9]));
+        assert_eq!(effect.is_identity(&warp, 0.0), None);
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, w as i32, h as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(w), f64::from(h)),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let mut inserted = pool.acquire(1, 1).unwrap();
+        effect
+            .render(
+                &RenderInputs {
+                    source: Some(&src),
+                    source_from: None,
+                    source_to: None,
+                },
+                &mut inserted,
+                &warp,
+                &ctx,
+                &mut pool,
+            )
+            .unwrap();
+
+        // Corners outside trapezoid are transparent; center is opaque with intact gradient.
+        assert_eq!(inserted.get_pixel(0, 0).unwrap(), Rgba32F::TRANSPARENT);
+        assert_eq!(
+            inserted.get_pixel(w - 1, h - 1).unwrap(),
+            Rgba32F::TRANSPARENT
+        );
+        assert!((inserted.get_pixel(w / 2, h / 2).unwrap().a - 1.0).abs() < 1e-5);
+        assert!(inserted.get_pixel(22, 16).unwrap().r > inserted.get_pixel(10, 16).unwrap().r);
+        assert!(inserted.get_pixel(16, 22).unwrap().g > inserted.get_pixel(16, 10).unwrap().g);
+
+        // Rectify (invert = true) recovers the original unwarped frame from the trapezoid.
+        let mut rectify = warp;
+        rectify.insert("invert", ParamValue::Bool(true));
+        let mut recovered = pool.acquire(1, 1).unwrap();
+        effect
+            .render(
+                &RenderInputs {
+                    source: Some(&inserted),
+                    source_from: None,
+                    source_to: None,
+                },
+                &mut recovered,
+                &rectify,
+                &ctx,
+                &mut pool,
+            )
+            .unwrap();
+        let orig_mid = src.get_pixel(16, 16).unwrap();
+        let rec_mid = recovered.get_pixel(16, 16).unwrap();
+        assert!((rec_mid.r - orig_mid.r).abs() < 0.08 && (rec_mid.g - orig_mid.g).abs() < 0.08);
+
+        // Degenerate collapsed quad renders cleanly as transparent without panic or NaN.
+        let mut collapsed = defaults;
+        for name in ["bottom_left", "bottom_right", "top_left", "top_right"] {
+            collapsed.insert(name, ParamValue::Point2D([0.5, 0.5]));
+        }
+        let mut deg = pool.acquire(1, 1).unwrap();
+        effect
+            .render(
+                &RenderInputs {
+                    source: Some(&src),
+                    source_from: None,
+                    source_to: None,
+                },
+                &mut deg,
+                &collapsed,
+                &ctx,
+                &mut pool,
+            )
+            .unwrap();
+        assert!(deg.pixels().iter().all(|p| *p == Rgba32F::TRANSPARENT));
     }
 }

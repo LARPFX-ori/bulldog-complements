@@ -181,6 +181,102 @@ impl EffectPlugin for FacetWipeTransition {
     }
 }
 
+/// OpenFX identifier for the Glass Brokers Pixel Smear effect.
+pub const PIXEL_SMEAR_ID: &str = "br.com.bulldog.complements.glass_brokers.pixel_smear";
+
+/// Repeats the pixels lying on a movable line all the way to the frame edge.
+#[derive(Debug, Default)]
+pub struct PixelSmearEffect;
+
+impl EffectPlugin for PixelSmearEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: PIXEL_SMEAR_ID.to_owned(),
+            label: "Bulldog Pixel Smear".to_owned(),
+            grouping: "Bulldog Glass Brokers".to_owned(),
+            description:
+                "Stretches the row of pixels on a movable line toward the frame edge, at any angle."
+                    .to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "position",
+                    "Position",
+                    "Where the smear line sits across the frame (1 = off-frame, no effect)",
+                    0.5,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "angle",
+                    "Angle",
+                    "Smear direction in degrees (0 = toward the right edge, 90 = toward the bottom)",
+                    0.0,
+                    -180.0,
+                    180.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("position", 0.5, 0.0, 1.0) >= 1.0 - 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let position = params.get_double("position", 0.5, 0.0, 1.0) as f32;
+        let angle = (params.get_double("angle", 0.0, -180.0, 180.0) as f32).to_radians();
+        let (dy, dx) = angle.sin_cos();
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        // Pixel-index space, matching `sample_bilinear` (u = x / (width - 1)).
+        let max_x = width.saturating_sub(1) as f32;
+        let max_y = height.saturating_sub(1) as f32;
+        let corners = [0.0, max_x * dx, max_y * dy, max_x * dx + max_y * dy];
+        let t_min = corners.iter().copied().fold(f32::INFINITY, f32::min);
+        let t_max = corners.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let t_line = t_min + position * (t_max - t_min);
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            if let Some(s_row) = src_pixels.get(start..start + w_usize) {
+                let py = y as f32;
+                for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                    let px = x as f32;
+                    let beyond = px * dx + py * dy - t_line;
+                    // Sub-pixel tolerance: sin/cos rounding must not resample pixels on the line.
+                    *o = if beyond <= 1e-3 {
+                        s.sanitized()
+                    } else {
+                        // Project back onto the line along the smear direction.
+                        let u = safe_div_f32(px - beyond * dx, max_x, 0.0);
+                        let v = safe_div_f32(py - beyond * dy, max_y, 0.0);
+                        src.sample_bilinear(u, v, true)
+                    };
+                }
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Glass Brokers suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -193,16 +289,25 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
 /// Instantiates every plugin in the Glass Brokers suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
-    vec![Box::new(FacetWipeTransition)]
+    vec![Box::new(FacetWipeTransition), Box::new(PixelSmearEffect)]
 }
 
-bulldog_ofx::register_ofx_suite!((
-    GLASS_BROKERS_FACET_WIPE,
-    c"br.com.bulldog.complements.glass_brokers.facet_wipe",
-    1,
-    0,
-    || Box::new(FacetWipeTransition)
-),);
+bulldog_ofx::register_ofx_suite!(
+    (
+        GLASS_BROKERS_FACET_WIPE,
+        c"br.com.bulldog.complements.glass_brokers.facet_wipe",
+        1,
+        0,
+        || Box::new(FacetWipeTransition)
+    ),
+    (
+        GLASS_BROKERS_PIXEL_SMEAR,
+        c"br.com.bulldog.complements.glass_brokers.pixel_smear",
+        1,
+        0,
+        || Box::new(PixelSmearEffect)
+    ),
+);
 
 #[cfg(test)]
 mod tests {
@@ -253,5 +358,100 @@ mod tests {
             .render(&inputs, &mut out2, &params, &ctx, &mut pool)
             .unwrap();
         assert_eq!(out1, out2);
+    }
+
+    fn smear(src: &LinearFrame, position: f64, angle: f64) -> LinearFrame {
+        let mut params = ParamSet::defaults_from(&PixelSmearEffect.descriptor().params);
+        params.insert("position", ParamValue::Double(position));
+        params.insert("angle", ParamValue::Double(angle));
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, src.width() as i32, src.height() as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(src.width()), f64::from(src.height())),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut pool = BufferPool::new();
+        let mut out = pool.acquire(1, 1).unwrap();
+        PixelSmearEffect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+        out
+    }
+
+    fn gradient(w: u32, h: u32) -> LinearFrame {
+        let mut pool = BufferPool::new();
+        let mut f = pool.acquire(w, h).unwrap();
+        for y in 0..h {
+            for x in 0..w {
+                let px = Rgba32F::new(x as f32, y as f32, 0.5, 1.0);
+                f.pixels_mut()[(y * w + x) as usize] = px;
+            }
+        }
+        f
+    }
+
+    #[test]
+    fn pixel_smear_repeats_the_line_to_the_edge() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+        let src = gradient(8, 4);
+
+        // Rightward: line at x = 3.5, so columns 4..8 all hold the 3/4 blend.
+        let out = smear(&src, 0.5, 0.0);
+        for y in 0..4 {
+            for x in 0..4 {
+                assert_eq!(out.get_pixel(x, y), src.get_pixel(x, y));
+            }
+            for x in 4..8 {
+                let px = out.get_pixel(x, y).unwrap();
+                assert!((px.r - 3.5).abs() < 1e-4 && (px.g - y as f32).abs() < 1e-4);
+            }
+        }
+
+        // Downward: line at y = 1.5, rows 2..4 repeat the 1/2 blend.
+        let out = smear(&src, 0.5, 90.0);
+        for x in 0..8 {
+            assert_eq!(out.get_pixel(x, 0), src.get_pixel(x, 0));
+            for y in 2..4 {
+                let px = out.get_pixel(x, y).unwrap();
+                assert!((px.g - 1.5).abs() < 1e-4 && (px.r - x as f32).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn pixel_smear_identity_and_hostile_frames() {
+        let mut params = ParamSet::defaults_from(&PixelSmearEffect.descriptor().params);
+        assert_eq!(PixelSmearEffect.is_identity(&params, 0.0), None);
+        params.insert("position", ParamValue::Double(1.0));
+        assert_eq!(
+            PixelSmearEffect.is_identity(&params, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        // Full extent at any angle leaves the frame untouched.
+        let src = gradient(5, 3);
+        for angle in [-180.0, -45.0, 30.0, 135.0] {
+            assert_eq!(smear(&src, 1.0, angle), src);
+        }
+
+        // 1x1 and non-finite pixels stay finite.
+        let mut pool = BufferPool::new();
+        let mut tiny = pool.acquire(1, 1).unwrap();
+        tiny.pixels_mut()[0] = Rgba32F::new(f32::NAN, f32::INFINITY, 0.2, 1.0);
+        for angle in [0.0, 45.0, 180.0] {
+            let px = smear(&tiny, 0.0, angle).get_pixel(0, 0).unwrap();
+            for c in [px.r, px.g, px.b, px.a] {
+                assert!(c.is_finite(), "{px:?}");
+            }
+        }
     }
 }

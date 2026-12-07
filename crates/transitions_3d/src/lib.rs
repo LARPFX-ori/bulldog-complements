@@ -511,6 +511,158 @@ impl EffectPlugin for TileCascadeTransition {
     }
 }
 
+/// OpenFX identifier for the 3D Transitions Slat Turn transition.
+pub const SLAT_TURN_ID: &str = "br.com.bulldog.complements.transitions_3d.slat_turn";
+
+const SLAT_ORIENTATIONS: [&str; 2] = ["Vertical", "Horizontal"];
+
+/// Parallel 3D rotating strips flipping 180 degrees in a staggered wave from one edge to the other.
+#[derive(Debug, Default)]
+pub struct SlatTurnTransition;
+
+impl EffectPlugin for SlatTurnTransition {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: SLAT_TURN_ID.to_owned(),
+            label: "Bulldog Slat Turn".to_owned(),
+            grouping: "Bulldog 3D Transitions".to_owned(),
+            description: "Divides the frame into parallel vertical or horizontal 3D strips that rotate 180 degrees in a staggered wave.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Transition,
+            params: vec![
+                ParamDescriptor::double(
+                    "Transition",
+                    "Transition",
+                    "Normalized transition progress from outgoing (0.0) to incoming (1.0) clip",
+                    0.0,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::int(
+                    "slats",
+                    "Slats",
+                    "Number of parallel rotating 3D strips",
+                    10,
+                    2,
+                    32,
+                ),
+                ParamDescriptor::choice(
+                    "orientation",
+                    "Orientation",
+                    "Direction of the strips and their rotation axes",
+                    0,
+                    &SLAT_ORIENTATIONS,
+                ),
+                ParamDescriptor::double(
+                    "stagger",
+                    "Wave Stagger",
+                    "Fraction of transition duration spent staggering strips across the frame",
+                    0.45,
+                    0.0,
+                    0.75,
+                ),
+                ParamDescriptor::boolean(
+                    "reverse",
+                    "Reverse Wave",
+                    "Sweep the staggered wave from the opposite edge",
+                    false,
+                ),
+                ParamDescriptor::double(
+                    "perspective",
+                    "Perspective",
+                    "Camera perspective depth factor",
+                    0.55,
+                    0.1,
+                    1.5,
+                ),
+                ParamDescriptor::double(
+                    "lighting",
+                    "Lighting",
+                    "Directional shading strength on angled strips",
+                    0.35,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let p = params.get_double("Transition", 0.0, 0.0, 1.0);
+        if p <= 1e-6 {
+            Some(IdentityClip::SourceFrom)
+        } else if p >= 1.0 - 1e-6 {
+            Some(IdentityClip::SourceTo)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(from_img) = inputs.source_from else {
+            return Err(CoreError::MissingInputClip("SourceFrom"));
+        };
+        let Some(to_img) = inputs.source_to else {
+            return Err(CoreError::MissingInputClip("SourceTo"));
+        };
+        let progress = params.get_double("Transition", 0.0, 0.0, 1.0) as f32;
+        if progress <= 1e-6 {
+            return output.copy_from(from_img);
+        }
+        if progress >= 1.0 - 1e-6 {
+            return output.copy_from(to_img);
+        }
+
+        let slats = params.get_int("slats", 10, 2, 32) as u32;
+        let horizontal = params.get_choice("orientation", 0, SLAT_ORIENTATIONS.len()) == 1;
+        let stagger = params.get_double("stagger", 0.45, 0.0, 0.75) as f32;
+        let reverse = params.get_bool("reverse", false);
+        let perspective = params.get_double("perspective", 0.55, 0.1, 1.5) as f32;
+        let lighting = params.get_double("lighting", 0.35, 0.0, 1.0) as f32;
+
+        let rot_axis = if horizontal {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+        let sign = if reverse { -1.0 } else { 1.0 };
+        let inv_n = 1.0 / slats as f32;
+        let denom = (slats.saturating_sub(1)).max(1) as f32;
+        let duration = (1.0 - stagger).max(0.15);
+
+        let mut quads = Vec::with_capacity((slats * 2) as usize);
+        for i in 0..slats {
+            let a = i as f32 * inv_n;
+            let b = (i + 1) as f32 * inv_n;
+            let uv_rect = if horizontal {
+                [0.0, a, 1.0, b]
+            } else {
+                [a, 0.0, b, 1.0]
+            };
+            let order = if reverse {
+                (slats - 1 - i) as f32 / denom
+            } else {
+                i as f32 / denom
+            };
+            let delay = stagger * order;
+            let local_p = safe_clamp_f32((progress - delay) / duration, 0.0, 1.0);
+            push_flip_tile(&mut quads, uv_rect, rot_axis, sign, local_p, 0.15, lighting);
+        }
+
+        let cam = PinholeCamera::from_perspective(perspective, 0.0);
+        output.resize_clear(from_img.width(), from_img.height())?;
+        render_quads(&quads, cam, from_img, to_img, output, ctx.abort)
+    }
+}
+
 /// Returns static descriptors for every plugin in the 3D Transitions suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -527,6 +679,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(CubeSpinTransition),
         Box::new(PanelFlipTransition),
         Box::new(TileCascadeTransition),
+        Box::new(SlatTurnTransition),
     ]
 }
 
@@ -551,6 +704,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(TileCascadeTransition)
+    ),
+    (
+        TRANSITIONS_3D_SLAT_TURN,
+        c"br.com.bulldog.complements.transitions_3d.slat_turn",
+        1,
+        0,
+        || Box::new(SlatTurnTransition)
     ),
 );
 
@@ -795,5 +955,61 @@ mod tests {
             right.r > right.b,
             "right tile should still show outgoing: {right:?}"
         );
+    }
+
+    #[test]
+    fn slat_turn_sweeps_strips_in_both_orientations_and_respects_endpoints() {
+        use bulldog_core::{BackendKind, NeverAbort, RectD, RectI, Rgba32F};
+
+        let mut params = ParamSet::defaults_from(&SlatTurnTransition.descriptor().params);
+        assert_eq!(
+            SlatTurnTransition.is_identity(&params, 0.0),
+            Some(IdentityClip::SourceFrom)
+        );
+        params.insert("Transition", ParamValue::Double(1.0));
+        assert_eq!(
+            SlatTurnTransition.is_identity(&params, 0.0),
+            Some(IdentityClip::SourceTo)
+        );
+
+        let (w, h) = (32u32, 24u32);
+        let mut pool = BufferPool::new();
+        let mut from = pool.acquire(w, h).unwrap();
+        let mut to = pool.acquire(w, h).unwrap();
+        from.pixels_mut().fill(Rgba32F::new(1.0, 0.1, 0.1, 1.0));
+        to.pixels_mut().fill(Rgba32F::new(0.1, 0.2, 0.9, 1.0));
+
+        params.insert("Transition", ParamValue::Double(0.45));
+        params.insert("stagger", ParamValue::Double(0.6));
+        params.insert("slats", ParamValue::Int(6));
+        let ctx = RenderContext {
+            frame_time: 5.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, w as i32, h as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(w), f64::from(h)),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: None,
+            source_from: Some(&from),
+            source_to: Some(&to),
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        SlatTurnTransition
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+        assert!(out.get_pixel(2, h / 2).unwrap().b > out.get_pixel(2, h / 2).unwrap().r);
+        assert!(out.get_pixel(w - 3, h / 2).unwrap().r > out.get_pixel(w - 3, h / 2).unwrap().b);
+
+        // Horizontal strips sweep vertically from bottom to top.
+        params.insert("orientation", ParamValue::Choice(1));
+        SlatTurnTransition
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+        assert!(out.get_pixel(w / 2, 1).unwrap().b > out.get_pixel(w / 2, 1).unwrap().r);
+        assert!(out.get_pixel(w / 2, h - 2).unwrap().r > out.get_pixel(w / 2, h - 2).unwrap().b);
     }
 }

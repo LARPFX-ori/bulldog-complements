@@ -959,8 +959,8 @@ fn kawase_streak_pass(
     let pass_norm = safe_div_f32(1.0, 1.0 + 0.45 * (w1 + w2 + w3), 1.0);
     let (step_u, step_v) = step;
     let disperse = dispersion > 1e-5;
-    let r_scale = 1.0 + 0.22 * dispersion;
-    let b_scale = 1.0 - 0.22 * dispersion;
+    let r_scale = 1.0 + 0.16 * dispersion;
+    let b_scale = 1.0 - 0.16 * dispersion;
 
     render_rows_parallel(dst, abort, |y, out_row| {
         let v = (y as f32 + 0.5) * inv_h;
@@ -1243,17 +1243,16 @@ impl EffectPlugin for StarGlintEffect {
                 let step = (cos_t * step_px * inv_w, sin_t * step_px * inv_h);
                 let att = per_step_decay.powf(stride_mul);
                 let is_last = p + 1 == passes;
-                let pass_disp = if is_last { dispersion } else { 0.0 };
 
                 let res = if p == 0 {
-                    kawase_streak_pass(&hi, &mut ping, step, att, pass_disp, false, ctx.abort)
+                    kawase_streak_pass(&hi, &mut ping, step, att, dispersion, false, ctx.abort)
                 } else if is_last {
                     let read_buf = if p % 2 == 1 { &ping } else { &pong };
-                    kawase_streak_pass(read_buf, &mut accum, step, att, pass_disp, true, ctx.abort)
+                    kawase_streak_pass(read_buf, &mut accum, step, att, dispersion, true, ctx.abort)
                 } else if p % 2 == 1 {
-                    kawase_streak_pass(&ping, &mut pong, step, att, pass_disp, false, ctx.abort)
+                    kawase_streak_pass(&ping, &mut pong, step, att, dispersion, false, ctx.abort)
                 } else {
-                    kawase_streak_pass(&pong, &mut ping, step, att, pass_disp, false, ctx.abort)
+                    kawase_streak_pass(&pong, &mut ping, step, att, dispersion, false, ctx.abort)
                 };
                 if let Err(err) = res {
                     streak_res = Err(err);
@@ -1746,8 +1745,13 @@ mod tests {
             diag_empty.a < 0.01,
             "expected dark diagonal: {diag_empty:?}"
         );
-        // Positive chromatic dispersion spreads red farther outward than blue along the spike tip.
+        // Positive chromatic dispersion spreads red smoothly farther outward than blue along the spike.
+        let near_arm = out.get_pixel(29, 24).unwrap();
         let far_arm = out.get_pixel(40, 24).unwrap();
+        assert!(
+            near_arm.r > right_arm.r && right_arm.r > far_arm.r,
+            "expected smooth monotonic falloff: near={near_arm:?} mid={right_arm:?} far={far_arm:?}"
+        );
         assert!(
             far_arm.r > far_arm.b,
             "expected spectral dispersion (R > B) at tip: {far_arm:?}"

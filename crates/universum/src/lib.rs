@@ -661,15 +661,78 @@ const DEFAULT_INK_COLOR: [f64; 4] = [0.04, 0.04, 0.06, 1.0];
 const DEFAULT_PAPER_COLOR: [f64; 4] = [0.95, 0.92, 0.85, 1.0];
 
 #[inline]
-fn perceptual_luma(px: Rgba32F) -> f32 {
+fn perceptual_rgba(px: Rgba32F) -> Rgba32F {
     let p = px.sanitized();
+    let a = safe_clamp_f32(p.a, 0.0, 1.0);
     let c = Rgba32F::new(
         safe_clamp_f32(p.r, 0.0, 1.0),
         safe_clamp_f32(p.g, 0.0, 1.0),
         safe_clamp_f32(p.b, 0.0, 1.0),
-        p.a,
+        a,
+    )
+    .from_linear(ColorSpace::Srgb);
+    Rgba32F::new(c.r * a, c.g * a, c.b * a, a)
+}
+
+#[inline]
+fn sobel_channel_sq(top: (f32, f32, f32), mid: (f32, f32), bot: (f32, f32, f32)) -> f32 {
+    let gx = (-top.0 + top.2 - 2.0 * mid.0 + 2.0 * mid.1 - bot.0 + bot.2) * 0.25;
+    let gy = (-top.0 - 2.0 * top.1 - top.2 + bot.0 + 2.0 * bot.1 + bot.2) * 0.25;
+    gx * gx + gy * gy
+}
+
+#[inline]
+fn sobel_vector_mag(
+    top: (Rgba32F, Rgba32F, Rgba32F),
+    mid: (Rgba32F, Rgba32F),
+    bot: (Rgba32F, Rgba32F, Rgba32F),
+) -> f32 {
+    let gr = sobel_channel_sq(
+        (top.0.r, top.1.r, top.2.r),
+        (mid.0.r, mid.1.r),
+        (bot.0.r, bot.1.r, bot.2.r),
     );
-    c.from_linear(ColorSpace::Srgb).luma_rec709() * p.a
+    let gg = sobel_channel_sq(
+        (top.0.g, top.1.g, top.2.g),
+        (mid.0.g, mid.1.g),
+        (bot.0.g, bot.1.g, bot.2.g),
+    );
+    let gb = sobel_channel_sq(
+        (top.0.b, top.1.b, top.2.b),
+        (mid.0.b, mid.1.b),
+        (bot.0.b, bot.1.b, bot.2.b),
+    );
+    let ga = sobel_channel_sq(
+        (top.0.a, top.1.a, top.2.a),
+        (mid.0.a, mid.1.a),
+        (bot.0.a, bot.1.a, bot.2.a),
+    );
+    gr.max(gg).max(gb).max(ga).sqrt()
+}
+
+#[inline]
+fn neon_vividness(px: Rgba32F) -> f32 {
+    let r = px.r.max(0.0);
+    let g = px.g.max(0.0);
+    let b = px.b.max(0.0);
+    let hi = r.max(g).max(b);
+    let lo = r.min(g).min(b);
+    (hi - lo) + 0.5 * hi
+}
+
+#[inline]
+fn pick_neon_tint(center: Rgba32F, neighbors: [Rgba32F; 4]) -> Rgba32F {
+    let mut best = center.sanitized();
+    let mut best_score = neon_vividness(best);
+    for cand in neighbors {
+        let c = cand.sanitized();
+        let score = neon_vividness(c);
+        if score > best_score {
+            best_score = score;
+            best = c;
+        }
+    }
+    best
 }
 
 #[inline]
@@ -817,18 +880,28 @@ impl EffectPlugin for InkContourEffect {
                 }
                 let u = (x as f32 + 0.5) * inv_w;
 
-                let tl = perceptual_luma(src.sample_bilinear(u - step_u, v + step_v, true));
-                let tc = perceptual_luma(src.sample_bilinear(u, v + step_v, true));
-                let tr = perceptual_luma(src.sample_bilinear(u + step_u, v + step_v, true));
-                let ml = perceptual_luma(src.sample_bilinear(u - step_u, v, true));
-                let mr = perceptual_luma(src.sample_bilinear(u + step_u, v, true));
-                let bl = perceptual_luma(src.sample_bilinear(u - step_u, v - step_v, true));
-                let bc = perceptual_luma(src.sample_bilinear(u, v - step_v, true));
-                let br = perceptual_luma(src.sample_bilinear(u + step_u, v - step_v, true));
+                let raw_tl = src.sample_bilinear(u - step_u, v + step_v, true);
+                let raw_tc = src.sample_bilinear(u, v + step_v, true);
+                let raw_tr = src.sample_bilinear(u + step_u, v + step_v, true);
+                let raw_ml = src.sample_bilinear(u - step_u, v, true);
+                let raw_mr = src.sample_bilinear(u + step_u, v, true);
+                let raw_bl = src.sample_bilinear(u - step_u, v - step_v, true);
+                let raw_bc = src.sample_bilinear(u, v - step_v, true);
+                let raw_br = src.sample_bilinear(u + step_u, v - step_v, true);
 
-                let gx = (-tl + tr - 2.0 * ml + 2.0 * mr - bl + br) * 0.25;
-                let gy = (-tl - 2.0 * tc - tr + bl + 2.0 * bc + br) * 0.25;
-                let mag = (gx * gx + gy * gy).sqrt();
+                let mag = sobel_vector_mag(
+                    (
+                        perceptual_rgba(raw_tl),
+                        perceptual_rgba(raw_tc),
+                        perceptual_rgba(raw_tr),
+                    ),
+                    (perceptual_rgba(raw_ml), perceptual_rgba(raw_mr)),
+                    (
+                        perceptual_rgba(raw_bl),
+                        perceptual_rgba(raw_bc),
+                        perceptual_rgba(raw_br),
+                    ),
+                );
                 let raw = safe_clamp_f32((mag - threshold) * sensitivity, 0.0, 1.0);
                 let edge = raw * raw * (3.0 - 2.0 * raw);
 
@@ -840,11 +913,12 @@ impl EffectPlugin for InkContourEffect {
                         clean.a,
                     ),
                     2 => {
+                        let tint = pick_neon_tint(clean, [raw_tc, raw_ml, raw_mr, raw_bc]);
                         let boost = 1.6 * edge;
                         Rgba32F::new(
-                            sanitize_f32((clean.r.max(0.0) + 0.12) * boost, 0.0).max(0.0),
-                            sanitize_f32((clean.g.max(0.0) + 0.12) * boost, 0.0).max(0.0),
-                            sanitize_f32((clean.b.max(0.0) + 0.12) * boost, 0.0).max(0.0),
+                            sanitize_f32((tint.r.max(0.0) + 0.12) * boost, 0.0).max(0.0),
+                            sanitize_f32((tint.g.max(0.0) + 0.12) * boost, 0.0).max(0.0),
+                            sanitize_f32((tint.b.max(0.0) + 0.12) * boost, 0.0).max(0.0),
                             clean.a,
                         )
                     }
@@ -1586,6 +1660,60 @@ mod tests {
             .unwrap();
         assert!(out.get_pixel(4, 16).unwrap().luma_rec709() < 0.02);
         assert!(out.get_pixel(16, 16).unwrap().luma_rec709() > 0.3);
+    }
+
+    #[test]
+    fn ink_contour_detects_isoluminant_chromatic_edges() {
+        let effect = InkContourEffect;
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(32, 32).unwrap();
+        // Both colors share nearly identical perceptual Rec.709 sRGB luma (~0.45),
+        // so scalar luminance Sobel misses the seam completely while vector RGBA Sobel catches it.
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                let px = if x < 16 {
+                    Rgba32F::new(0.17, 0.17, 0.17, 1.0)
+                } else {
+                    Rgba32F::new(0.88, 0.08, 0.08, 1.0)
+                };
+                src.set_pixel(x, y, px);
+            }
+        }
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 32, 32),
+            rod: RectD::new(0.0, 0.0, 32.0, 32.0),
+            color_space: ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::Opaque,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+
+        // Paper Sketch draws bold dark ink along the isoluminant chromatic boundary.
+        let mut p = ParamSet::defaults_from(&effect.descriptor().params);
+        p.insert("style", ParamValue::Choice(1));
+        effect
+            .render(&inputs, &mut out, &p, &ctx, &mut pool)
+            .unwrap();
+        assert!(out.get_pixel(4, 16).unwrap().r > 0.85);
+        assert!(out.get_pixel(16, 16).unwrap().r < 0.3);
+
+        // Neon Trace outlines both sides of the seam with vivid crimson glow.
+        p.insert("style", ParamValue::Choice(2));
+        effect
+            .render(&inputs, &mut out, &p, &ctx, &mut pool)
+            .unwrap();
+        let seam_grey_side = out.get_pixel(15, 16).unwrap();
+        let seam_red_side = out.get_pixel(16, 16).unwrap();
+        assert!(seam_grey_side.r > 0.8 && seam_grey_side.r > seam_grey_side.g * 2.0);
+        assert!(seam_red_side.r > 0.8 && seam_red_side.r > seam_red_side.g * 2.0);
     }
 
     #[test]

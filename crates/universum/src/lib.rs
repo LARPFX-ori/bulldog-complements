@@ -10,7 +10,7 @@
     clippy::unreachable
 )]
 
-use core::f32::consts::TAU;
+use core::f32::consts::{PI, TAU};
 
 use bulldog_core::{
     BufferPool, ColorSpace, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin,
@@ -951,6 +951,281 @@ impl EffectPlugin for InkContourEffect {
     }
 }
 
+/// OpenFX identifier for the Universum Whip Shift kinetic motion transition.
+pub const WHIP_SHIFT_ID: &str = "br.com.bulldog.complements.universum.whip_shift";
+
+/// Hard upper bound on per-pixel shutter samples for Whip Shift (§0.5).
+pub const MAX_WHIP_SAMPLES: usize = 32;
+
+const WHIP_MODES: [&str; 3] = ["Pan Whip", "Punch Zoom", "Vortex Spin"];
+
+#[inline]
+fn ease_in_out_cubic(t: f32) -> f32 {
+    let p = safe_clamp_f32(t, 0.0, 1.0);
+    if p < 0.5 {
+        4.0 * p * p * p
+    } else {
+        let u = -2.0 * p + 2.0;
+        1.0 - 0.5 * u * u * u
+    }
+}
+
+#[inline]
+fn smooth_crossfade(p: f32) -> f32 {
+    let t = safe_clamp_f32((p - 0.35) / 0.30, 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn sample_mirrored(frame: &LinearFrame, u: f32, v: f32) -> Rgba32F {
+    frame.sample_bilinear(mirror_unit(u), mirror_unit(v), true)
+}
+
+/// Kinetic motion-blur transition supporting Pan Whip, Punch Zoom, and Vortex Spin trajectories.
+#[derive(Debug, Default)]
+pub struct WhipShiftTransition;
+
+impl EffectPlugin for WhipShiftTransition {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: WHIP_SHIFT_ID.to_owned(),
+            label: "Bulldog Whip Shift".to_owned(),
+            grouping: "Bulldog Universum".to_owned(),
+            description: "Kinetic velocity-curved motion-blur transition supporting Pan Whip, Punch Zoom, and Vortex Spin trajectories.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Transition,
+            params: vec![
+                ParamDescriptor::double(
+                    "Transition",
+                    "Transition",
+                    "Normalized transition progress from outgoing (0.0) to incoming (1.0) clip",
+                    0.0,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::choice(
+                    "mode",
+                    "Motion Style",
+                    "Kinetic trajectory (Pan Whip, Punch Zoom, or Vortex Spin)",
+                    0,
+                    &WHIP_MODES,
+                ),
+                ParamDescriptor::double(
+                    "angle_deg",
+                    "Whip Angle",
+                    "Slide direction in degrees for Pan Whip mode (0 = left-to-right)",
+                    0.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::point2d(
+                    "center",
+                    "Anchor Center",
+                    "Normalized pivot center for Punch Zoom and Vortex Spin modes",
+                    [0.5, 0.5],
+                    [0.0, 0.0],
+                    [1.0, 1.0],
+                ),
+                ParamDescriptor::double(
+                    "blur_amount",
+                    "Shutter Blur",
+                    "Peak directional/radial/rotational motion blur at mid-transition",
+                    0.14,
+                    0.0,
+                    0.4,
+                ),
+                ParamDescriptor::int(
+                    "samples",
+                    "Shutter Samples",
+                    "Number of linear motion-blur taps averaged per pixel",
+                    15,
+                    3,
+                    MAX_WHIP_SAMPLES as i32,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let p = params.get_double("Transition", 0.0, 0.0, 1.0);
+        if p <= 1e-6 {
+            Some(IdentityClip::SourceFrom)
+        } else if p >= 1.0 - 1e-6 {
+            Some(IdentityClip::SourceTo)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(from_img) = inputs.source_from else {
+            return Err(CoreError::MissingInputClip("SourceFrom"));
+        };
+        let Some(to_img) = inputs.source_to else {
+            return Err(CoreError::MissingInputClip("SourceTo"));
+        };
+        let progress = params.get_double("Transition", 0.0, 0.0, 1.0) as f32;
+        if progress <= 1e-6 {
+            return output.copy_from(from_img);
+        }
+        if progress >= 1.0 - 1e-6 {
+            return output.copy_from(to_img);
+        }
+
+        let mode = params.get_choice("mode", 0, WHIP_MODES.len());
+        let angle = (params.get_double("angle_deg", 0.0, -180.0, 180.0) as f32).to_radians();
+        let [cx, cy] = params.get_point2d("center", [0.5, 0.5], [0.0, 0.0], [1.0, 1.0]);
+        let blur = params.get_double("blur_amount", 0.14, 0.0, 0.4) as f32;
+        let samples = params.get_int("samples", 15, 3, MAX_WHIP_SAMPLES as i32) as usize;
+
+        let width = from_img.width();
+        let height = from_img.height();
+        output.resize_clear(width, height)?;
+
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+        let aspect = safe_div_f32(width as f32, height as f32, 1.0);
+        let inv_aspect = safe_div_f32(1.0, aspect, 1.0);
+        let (dir_y, dir_x) = angle.sin_cos();
+
+        let eased = ease_in_out_cubic(progress);
+        let vel = (progress * PI).sin();
+        let shutter = blur * vel * vel;
+        let blend = smooth_crossfade(progress);
+        let half_proj = (0.5 * (dir_x.abs() + dir_y.abs())).max(0.5);
+        let full_proj = 2.0 * half_proj;
+
+        // Precompute tap offsets and spin sin/cos tables once per frame.
+        let mut t_table = [0.0_f32; MAX_WHIP_SAMPLES];
+        let mut spin_from = [(0.0_f32, 1.0_f32); MAX_WHIP_SAMPLES];
+        let mut spin_to = [(0.0_f32, 1.0_f32); MAX_WHIP_SAMPLES];
+        let denom = (samples.saturating_sub(1)).max(1) as f32;
+        let inv_n = 1.0 / samples as f32;
+        for k in 0..samples {
+            let t = k as f32 / denom - 0.5;
+            if let Some(slot) = t_table.get_mut(k) {
+                *slot = t;
+            }
+            let delta = t * shutter * PI;
+            if let Some(slot) = spin_from.get_mut(k) {
+                *slot = (eased * PI + delta).sin_cos();
+            }
+            if let Some(slot) = spin_to.get_mut(k) {
+                *slot = ((eased - 1.0) * PI + delta).sin_cos();
+            }
+        }
+
+        // Continuous outward optical-flow zoom factors across the midpoint crossfade.
+        let zoom_from = 1.0 + 2.0 * eased;
+        let zoom_to = 0.4 + 0.6 * eased;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            for (x, o) in out_row.iter_mut().enumerate() {
+                let u = (x as f32 + 0.5) * inv_w;
+                let (mut ar, mut ag, mut ab, mut aa) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+
+                match mode {
+                    1 => {
+                        // Punch Zoom: both clips expand outward through peak radial blur.
+                        let ru = u - cx;
+                        let rv = v - cy;
+                        for &t in t_table.iter().take(samples) {
+                            let s_mod = 1.0 + t * shutter * 1.8;
+                            let mut tap = Rgba32F::TRANSPARENT;
+                            if blend < 1.0 - 1e-5 {
+                                let sf = s_mod / zoom_from;
+                                let p_from = sample_mirrored(from_img, cx + ru * sf, cy + rv * sf)
+                                    .premultiply();
+                                tap = p_from.scale_rgb(1.0 - blend);
+                                tap.a = p_from.a * (1.0 - blend);
+                            }
+                            if blend > 1e-5 {
+                                let st = s_mod / zoom_to;
+                                let p_to = sample_mirrored(to_img, cx + ru * st, cy + rv * st)
+                                    .premultiply();
+                                tap.r += p_to.r * blend;
+                                tap.g += p_to.g * blend;
+                                tap.b += p_to.b * blend;
+                                tap.a += p_to.a * blend;
+                            }
+                            ar += tap.r;
+                            ag += tap.g;
+                            ab += tap.b;
+                            aa += tap.a;
+                        }
+                    }
+                    2 => {
+                        // Vortex Spin: continuous angular velocity rotation with spin shutter blur.
+                        let ix = (u - cx) * aspect;
+                        let iy = v - cy;
+                        for k in 0..samples {
+                            let mut tap = Rgba32F::TRANSPARENT;
+                            if blend < 1.0 - 1e-5
+                                && let Some(&(sf, cf)) = spin_from.get(k)
+                            {
+                                let rx = ix * cf - iy * sf;
+                                let ry = ix * sf + iy * cf;
+                                let p_from =
+                                    sample_mirrored(from_img, cx + rx * inv_aspect, cy + ry)
+                                        .premultiply();
+                                tap = p_from.scale_rgb(1.0 - blend);
+                                tap.a = p_from.a * (1.0 - blend);
+                            }
+                            if blend > 1e-5
+                                && let Some(&(st, ct)) = spin_to.get(k)
+                            {
+                                let rx = ix * ct - iy * st;
+                                let ry = ix * st + iy * ct;
+                                let p_to = sample_mirrored(to_img, cx + rx * inv_aspect, cy + ry)
+                                    .premultiply();
+                                tap.r += p_to.r * blend;
+                                tap.g += p_to.g * blend;
+                                tap.b += p_to.b * blend;
+                                tap.a += p_to.a * blend;
+                            }
+                            ar += tap.r;
+                            ag += tap.g;
+                            ab += tap.b;
+                            aa += tap.a;
+                        }
+                    }
+                    _ => {
+                        // Pan Whip: seamless edge-to-edge slide along `angle_deg` with shutter blur.
+                        let proj = (u - 0.5) * dir_x + (v - 0.5) * dir_y;
+                        for &t in t_table.iter().take(samples) {
+                            let s_k = eased + t * shutter;
+                            let seam = -half_proj + full_proj * s_k;
+                            let tap = if proj >= seam {
+                                let shift = s_k * full_proj;
+                                sample_mirrored(from_img, u - dir_x * shift, v - dir_y * shift)
+                            } else {
+                                let shift = (s_k - 1.0) * full_proj;
+                                sample_mirrored(to_img, u - dir_x * shift, v - dir_y * shift)
+                            }
+                            .premultiply();
+                            ar += tap.r;
+                            ag += tap.g;
+                            ab += tap.b;
+                            aa += tap.a;
+                        }
+                    }
+                }
+
+                *o = Rgba32F::new(ar * inv_n, ag * inv_n, ab * inv_n, aa * inv_n).unpremultiply();
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Universum suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -969,6 +1244,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(PixelBlocksEffect),
         Box::new(FrameTremorEffect),
         Box::new(InkContourEffect),
+        Box::new(WhipShiftTransition),
     ]
 }
 
@@ -1007,6 +1283,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(InkContourEffect)
+    ),
+    (
+        UNIVERSUM_WHIP_SHIFT,
+        c"br.com.bulldog.complements.universum.whip_shift",
+        1,
+        0,
+        || Box::new(WhipShiftTransition)
     ),
 );
 
@@ -1431,5 +1714,68 @@ mod tests {
         let seam_red_side = out.get_pixel(16, 16).unwrap();
         assert!(seam_grey_side.r > 0.8 && seam_grey_side.r > seam_grey_side.g * 2.0);
         assert!(seam_red_side.r > 0.8 && seam_red_side.r > seam_red_side.g * 2.0);
+    }
+
+    #[test]
+    fn whip_shift_handles_all_three_modes_and_respects_identity_endpoints() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = WhipShiftTransition;
+        let mut id_p = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(
+            effect.is_identity(&id_p, 0.0),
+            Some(IdentityClip::SourceFrom)
+        );
+        id_p.insert("Transition", ParamValue::Double(0.5));
+        assert_eq!(effect.is_identity(&id_p, 0.0), None);
+        id_p.insert("Transition", ParamValue::Double(1.0));
+        assert_eq!(effect.is_identity(&id_p, 0.0), Some(IdentityClip::SourceTo));
+
+        let (w, h) = (24u32, 16u32);
+        let mut pool = BufferPool::new();
+        let mut from = pool.acquire(w, h).unwrap();
+        let mut to = pool.acquire(w, h).unwrap();
+        from.pixels_mut().fill(Rgba32F::new(0.95, 0.1, 0.1, 1.0));
+        to.pixels_mut().fill(Rgba32F::new(0.1, 0.2, 0.95, 1.0));
+
+        let ctx = RenderContext {
+            frame_time: 10.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, w as i32, h as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(w), f64::from(h)),
+            color_space: ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: None,
+            source_from: Some(&from),
+            source_to: Some(&to),
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+
+        for mode in 0..WHIP_MODES.len() {
+            let mut p = ParamSet::defaults_from(&effect.descriptor().params);
+            p.insert("mode", ParamValue::Choice(mode));
+            p.insert("Transition", ParamValue::Double(0.5));
+            effect
+                .render(&inputs, &mut out, &p, &ctx, &mut pool)
+                .unwrap();
+            assert!(
+                out.pixels()
+                    .iter()
+                    .all(|px| px.r.is_finite() && px.b.is_finite() && (px.a - 1.0).abs() < 1e-4)
+            );
+            // At midpoint, both red outgoing and blue incoming energy contribute.
+            if mode == 0 {
+                // Pan Whip left-to-right: left edge is incoming blue, right edge is outgoing red.
+                assert!(out.get_pixel(1, h / 2).unwrap().b > 0.7);
+                assert!(out.get_pixel(w - 2, h / 2).unwrap().r > 0.7);
+            } else {
+                let mid = out.get_pixel(w / 2, h / 2).unwrap();
+                assert!(mid.r > 0.3 && mid.b > 0.3, "mode {mode} mid={mid:?}");
+            }
+        }
     }
 }

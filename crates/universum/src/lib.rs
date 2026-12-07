@@ -15,7 +15,8 @@ use core::f32::consts::TAU;
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
     LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    frame_time_to_key, hash_2d_signed, render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    frame_time_to_key, hash_2d_signed, hash_u64, render_rows_parallel, safe_clamp_f32,
+    safe_div_f32, sanitize_f32, sanitize_f64,
 };
 
 /// OpenFX identifier for the Universum Analog Signal Drift effect.
@@ -430,6 +431,228 @@ impl EffectPlugin for PixelBlocksEffect {
     }
 }
 
+/// OpenFX identifier for the Universum Frame Tremor effect.
+pub const FRAME_TREMOR_ID: &str = "br.com.bulldog.complements.universum.frame_tremor";
+
+const TREMOR_EDGE_MODES: [&str; 3] = ["Mirror", "Clamp", "Transparent"];
+
+#[inline]
+fn mirror_unit(t: f32) -> f32 {
+    let clean = sanitize_f32(t, 0.5);
+    let m = clean.rem_euclid(2.0);
+    safe_clamp_f32(if m > 1.0 { 2.0 - m } else { m }, 0.0, 1.0)
+}
+
+#[inline]
+fn tremor_lattice_signed(i: i64, seed: u64, channel: u64) -> f32 {
+    let mixed = hash_u64(
+        (i as u64)
+            ^ hash_u64(seed.wrapping_add(0x2545_f491_4f6c_dd1d))
+            ^ hash_u64(channel.wrapping_mul(0x9e37_79b9_7f4a_7c15)),
+    );
+    ((mixed >> 40) as f32) * (2.0 / 16_777_216.0) - 1.0
+}
+
+#[inline]
+fn tremor_noise_1d(t: f64, seed: u64, channel: u64) -> f32 {
+    let tc = sanitize_f64(t, 0.0).clamp(-1.0e9, 1.0e9);
+    let i0 = tc.floor() as i64;
+    let i1 = i0.wrapping_add(1);
+    let f = safe_clamp_f32((tc - i0 as f64) as f32, 0.0, 1.0);
+    let u = f * f * (3.0 - 2.0 * f);
+    let v0 = tremor_lattice_signed(i0, seed, channel);
+    let v1 = tremor_lattice_signed(i1, seed, channel);
+    v0 + (v1 - v0) * u
+}
+
+/// Four-octave deterministic 1D fBm strictly bounded in `[-1.0, 1.0]`.
+#[inline]
+#[must_use]
+pub fn fbm_1d(t: f64, seed: u64, channel: u64) -> f32 {
+    let mut sum = 0.0_f32;
+    let mut amp = 1.0_f32;
+    let mut freq = 1.0_f64;
+    let mut norm = 0.0_f32;
+    for oct in 0..4u64 {
+        let ch = channel.wrapping_mul(17).wrapping_add(oct.wrapping_mul(31));
+        sum += amp * tremor_noise_1d(t * freq + oct as f64 * 13.7, seed, ch);
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+    }
+    safe_clamp_f32(safe_div_f32(sum, norm, 0.0), -1.0, 1.0)
+}
+
+/// Per-frame affine tremor transform driven by multi-octave 1D fBm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TremorTransform {
+    /// Normalized horizontal displacement (fraction of shorter frame dimension).
+    pub shift_x: f32,
+    /// Normalized vertical displacement (fraction of shorter frame dimension).
+    pub shift_y: f32,
+    /// Cosine of inverse rotation angle.
+    pub cos_r: f32,
+    /// Sine of inverse rotation angle.
+    pub sin_r: f32,
+    /// Edge-fill mode (`0` = Mirror, `1` = Clamp, `2` = Transparent).
+    pub edge_mode: usize,
+}
+
+impl TremorTransform {
+    /// Evaluates the tremor displacement and rotation at `frame_time`.
+    #[must_use]
+    pub fn from_params(params: &ParamSet, frame_time: f64) -> Self {
+        let amplitude = params.get_double("amplitude", 0.03, 0.0, 0.25) as f32;
+        let rotation_deg = params.get_double("rotation", 1.5, 0.0, 25.0) as f32;
+        let frequency = params.get_double("frequency", 1.0, 0.05, 10.0);
+        let edge_mode = params.get_choice("edge_mode", 0, TREMOR_EDGE_MODES.len());
+        let seed = params.get_int("seed", 31, 0, 999_999) as u64;
+
+        let phase = sanitize_f64(frame_time, 0.0) * frequency * 0.25;
+        let shift_x = amplitude * fbm_1d(phase, seed, 1);
+        let shift_y = amplitude * fbm_1d(phase, seed, 2);
+        let angle_rad = (rotation_deg * fbm_1d(phase, seed, 3)).to_radians();
+        let (sin_r, cos_r) = (-angle_rad).sin_cos();
+
+        Self {
+            shift_x,
+            shift_y,
+            cos_r,
+            sin_r,
+            edge_mode,
+        }
+    }
+
+    /// Maps an output UV `(u, v)` back to its raw source UV before edge wrapping.
+    #[inline]
+    #[must_use]
+    pub fn map_uv(&self, u: f32, v: f32, width: u32, height: u32) -> (f32, f32) {
+        let w = width.max(1) as f32;
+        let h = height.max(1) as f32;
+        let aspect = safe_div_f32(w, h, 1.0);
+        let min_dim = w.min(h);
+        let scale_u = safe_div_f32(min_dim, w, 1.0);
+        let scale_v = safe_div_f32(min_dim, h, 1.0);
+
+        let dx = (sanitize_f32(u, 0.5) - 0.5) * aspect;
+        let dy = sanitize_f32(v, 0.5) - 0.5;
+        let rx = dx * self.cos_r - dy * self.sin_r;
+        let ry = dx * self.sin_r + dy * self.cos_r;
+
+        let su = 0.5 + safe_div_f32(rx, aspect, 0.0) - self.shift_x * scale_u;
+        let sv = 0.5 + ry - self.shift_y * scale_v;
+        (su, sv)
+    }
+
+    /// Samples `src` at output UV `(u, v)` applying the configured edge mode.
+    #[inline]
+    #[must_use]
+    pub fn sample(&self, src: &LinearFrame, u: f32, v: f32) -> Rgba32F {
+        let (su, sv) = self.map_uv(u, v, src.width(), src.height());
+        match self.edge_mode {
+            1 => src.sample_bilinear(su, sv, true),
+            2 => src.sample_bilinear(su, sv, false),
+            _ => src.sample_bilinear(mirror_unit(su), mirror_unit(sv), true),
+        }
+    }
+}
+
+/// Deterministic handheld frame vibration driven by multi-octave 1D fBm.
+#[derive(Debug, Default)]
+pub struct FrameTremorEffect;
+
+impl EffectPlugin for FrameTremorEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: FRAME_TREMOR_ID.to_owned(),
+            label: "Bulldog Frame Tremor".to_owned(),
+            grouping: "Bulldog Universum".to_owned(),
+            description: "Deterministic handheld frame vibration driven by multi-octave 1D noise with mirrored, clamped, or transparent edges.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "amplitude",
+                    "Amplitude",
+                    "Translation displacement as a fraction of the shorter frame dimension",
+                    0.03,
+                    0.0,
+                    0.25,
+                ),
+                ParamDescriptor::double(
+                    "rotation",
+                    "Rotation",
+                    "Maximum angular tremor around the frame center in degrees",
+                    1.5,
+                    0.0,
+                    25.0,
+                ),
+                ParamDescriptor::double(
+                    "frequency",
+                    "Frequency",
+                    "Oscillation speed across frames",
+                    1.0,
+                    0.05,
+                    10.0,
+                ),
+                ParamDescriptor::choice(
+                    "edge_mode",
+                    "Edge Mode",
+                    "How pixels exposed beyond the frame border are filled",
+                    0,
+                    &TREMOR_EDGE_MODES,
+                ),
+                ParamDescriptor::int(
+                    "seed",
+                    "Seed",
+                    "Deterministic seed for tremor motion curves",
+                    31,
+                    0,
+                    999_999,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let amp = params.get_double("amplitude", 0.03, 0.0, 0.25);
+        let rot = params.get_double("rotation", 1.5, 0.0, 25.0);
+        (amp <= 1e-6 && rot <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+        if self.is_identity(params, ctx.frame_time).is_some() {
+            return output.copy_from(src);
+        }
+
+        let xform = TremorTransform::from_params(params, ctx.frame_time);
+        let max_x = width.saturating_sub(1) as f32;
+        let max_y = height.saturating_sub(1) as f32;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = safe_div_f32(y as f32, max_y, 0.5);
+            for (x, o) in out_row.iter_mut().enumerate() {
+                let u = safe_div_f32(x as f32, max_x, 0.5);
+                *o = xform.sample(src, u, v);
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Universum suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -446,6 +669,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(SignalDriftEffect),
         Box::new(PatternRevealTransition),
         Box::new(PixelBlocksEffect),
+        Box::new(FrameTremorEffect),
     ]
 }
 
@@ -470,6 +694,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(PixelBlocksEffect)
+    ),
+    (
+        UNIVERSUM_FRAME_TREMOR,
+        c"br.com.bulldog.complements.universum.frame_tremor",
+        1,
+        0,
+        || Box::new(FrameTremorEffect)
     ),
 );
 
@@ -681,6 +912,94 @@ mod tests {
         let mut tiny = pool.acquire(1, 1).unwrap();
         tiny.pixels_mut()[0] = Rgba32F::new(f32::NAN, f32::INFINITY, 0.3, 1.0);
         let px = blocks(&tiny, 0.25).get_pixel(0, 0).unwrap();
+        for c in [px.r, px.g, px.b, px.a] {
+            assert!(c.is_finite(), "{px:?}");
+        }
+    }
+
+    fn render_tremor(src: &LinearFrame, params: &ParamSet, frame_time: f64) -> LinearFrame {
+        let mut pool = BufferPool::new();
+        let mut out = pool.acquire(1, 1).unwrap();
+        let ctx = RenderContext {
+            frame_time,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, src.width() as i32, src.height() as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(src.width()), f64::from(src.height())),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(src),
+            source_from: None,
+            source_to: None,
+        };
+        FrameTremorEffect
+            .render(&inputs, &mut out, params, &ctx, &mut pool)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn frame_tremor_determinism_edge_modes_and_bounds() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        for t in [-100.0, -0.5, 0.0, 1.25, 42.0, 1e6] {
+            let n = fbm_1d(t, 31, 1);
+            assert!((-1.0..=1.0).contains(&n), "fbm out of range: {n}");
+        }
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(20, 12).unwrap();
+        for y in 0..12u32 {
+            for x in 0..20u32 {
+                src.set_pixel(
+                    x,
+                    y,
+                    Rgba32F::new(x as f32 / 19.0, y as f32 / 11.0, 0.5, 1.0),
+                );
+            }
+        }
+
+        let mut params = ParamSet::defaults_from(&FrameTremorEffect.descriptor().params);
+        params.insert("amplitude", ParamValue::Double(0.15));
+        params.insert("rotation", ParamValue::Double(5.0));
+
+        let f10_a = render_tremor(&src, &params, 10.0);
+        let f25 = render_tremor(&src, &params, 25.0);
+        let f10_b = render_tremor(&src, &params, 10.0);
+        assert_eq!(f10_a, f10_b);
+        assert_ne!(f10_a, f25);
+        // Mirror mode keeps every pixel opaque when source is opaque.
+        assert!(f10_a.pixels().iter().all(|p| (p.a - 1.0).abs() < 1e-4));
+
+        // Transparent edge mode exposes transparent borders under strong shift.
+        let mut trans_p = params.clone();
+        trans_p.insert("edge_mode", ParamValue::Choice(2));
+        let trans = render_tremor(&src, &trans_p, 10.0);
+        assert!(trans.pixels().iter().any(|p| p.a < 0.01));
+    }
+
+    #[test]
+    fn frame_tremor_identity_and_hostile_inputs() {
+        let mut params = ParamSet::defaults_from(&FrameTremorEffect.descriptor().params);
+        assert_eq!(FrameTremorEffect.is_identity(&params, 0.0), None);
+        params.insert("amplitude", ParamValue::Double(0.0));
+        assert_eq!(FrameTremorEffect.is_identity(&params, 0.0), None);
+        params.insert("rotation", ParamValue::Double(0.0));
+        assert_eq!(
+            FrameTremorEffect.is_identity(&params, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let mut pool = BufferPool::new();
+        let mut tiny = pool.acquire(1, 1).unwrap();
+        tiny.pixels_mut()[0] = Rgba32F::new(f32::NAN, f32::INFINITY, 0.2, 1.0);
+        let active = ParamSet::defaults_from(&FrameTremorEffect.descriptor().params);
+        let px = render_tremor(&tiny, &active, f64::NAN)
+            .get_pixel(0, 0)
+            .unwrap();
         for c in [px.r, px.g, px.b, px.a] {
             assert!(c.is_finite(), "{px:?}");
         }

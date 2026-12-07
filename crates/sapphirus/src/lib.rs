@@ -511,6 +511,187 @@ impl EffectPlugin for StrayLightEffect {
     }
 }
 
+/// OpenFX identifier for the Sapphirus Chromatic Split effect.
+pub const CHROMATIC_SPLIT_ID: &str = "br.com.bulldog.complements.sapphirus.chromatic_split";
+
+/// Radial lateral chromatic dispersion parameters around a normalized optical center.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChromaticSplit {
+    strength: f32,
+    shifts: [f32; 3],
+    center: [f32; 2],
+    falloff: f32,
+}
+
+impl ChromaticSplit {
+    /// Reads radial dispersion controls from effect parameters.
+    #[must_use]
+    pub fn from_params(params: &ParamSet) -> Self {
+        Self {
+            strength: params.get_double("strength", 0.015, -0.15, 0.15) as f32,
+            shifts: [
+                params.get_double("red_shift", 1.0, -2.0, 2.0) as f32,
+                params.get_double("green_shift", 0.0, -2.0, 2.0) as f32,
+                params.get_double("blue_shift", -1.0, -2.0, 2.0) as f32,
+            ],
+            center: params.get_point2d("center", [0.5, 0.5], [0.0, 0.0], [1.0, 1.0]),
+            falloff: params.get_double("falloff", 1.5, 0.5, 4.0) as f32,
+        }
+    }
+
+    /// Returns `true` when no channel shifts away from the source coordinate.
+    #[must_use]
+    pub fn is_neutral(&self) -> bool {
+        self.strength.abs() <= 1e-6 || self.shifts.iter().all(|s| s.abs() <= 1e-6)
+    }
+
+    /// Samples one dispersed linear pixel at normalized pixel-index UV `(u, v)`.
+    #[inline]
+    #[must_use]
+    pub fn sample(&self, src: &LinearFrame, u: f32, v: f32, aspect: f32) -> Rgba32F {
+        let aspect = if aspect.is_finite() && aspect > 1e-4 {
+            aspect
+        } else {
+            1.0
+        };
+        let du = sanitize_f32(u, self.center[0]) - self.center[0];
+        let dv = sanitize_f32(v, self.center[1]) - self.center[1];
+        let rx = du * aspect;
+        let r = (rx * rx + dv * dv).sqrt();
+        let radial = if r > 1e-6 {
+            sanitize_f32(r.powf(self.falloff - 1.0), 0.0)
+        } else {
+            0.0
+        };
+
+        let sample_ch = |shift: f32| {
+            let disp = self.strength * shift * radial;
+            src.sample_bilinear(u - du * disp, v - dv * disp, true)
+        };
+        let r_px = sample_ch(self.shifts[0]);
+        let g_px = sample_ch(self.shifts[1]);
+        let b_px = sample_ch(self.shifts[2]);
+
+        let out_a = safe_clamp_f32(r_px.a.max(g_px.a).max(b_px.a), 0.0, 1.0);
+        if out_a <= 1e-6 {
+            return Rgba32F::TRANSPARENT;
+        }
+        let inv_a = 1.0 / out_a;
+        Rgba32F::new(
+            sanitize_f32(r_px.r * r_px.a * inv_a, 0.0).max(0.0),
+            sanitize_f32(g_px.g * g_px.a * inv_a, 0.0).max(0.0),
+            sanitize_f32(b_px.b * b_px.a * inv_a, 0.0).max(0.0),
+            out_a,
+        )
+    }
+}
+
+/// Lateral optical chromatic aberration separating RGB radially around a movable center.
+#[derive(Debug, Default)]
+pub struct ChromaticSplitEffect;
+
+impl EffectPlugin for ChromaticSplitEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: CHROMATIC_SPLIT_ID.to_owned(),
+            label: "Bulldog Chromatic Split".to_owned(),
+            grouping: "Bulldog Sapphirus".to_owned(),
+            description: "Lateral optical chromatic aberration separating red, green, and blue radially around a movable lens center.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "strength",
+                    "Strength",
+                    "Master radial dispersion scale (0 = off)",
+                    0.015,
+                    -0.15,
+                    0.15,
+                ),
+                ParamDescriptor::double(
+                    "red_shift",
+                    "Red Shift",
+                    "Relative radial displacement multiplier for the Red channel",
+                    1.0,
+                    -2.0,
+                    2.0,
+                ),
+                ParamDescriptor::double(
+                    "green_shift",
+                    "Green Shift",
+                    "Relative radial displacement multiplier for the Green channel",
+                    0.0,
+                    -2.0,
+                    2.0,
+                ),
+                ParamDescriptor::double(
+                    "blue_shift",
+                    "Blue Shift",
+                    "Relative radial displacement multiplier for the Blue channel",
+                    -1.0,
+                    -2.0,
+                    2.0,
+                ),
+                ParamDescriptor::point2d(
+                    "center",
+                    "Optical Center",
+                    "Normalized center point with zero chromatic shift",
+                    [0.5, 0.5],
+                    [0.0, 0.0],
+                    [1.0, 1.0],
+                ),
+                ParamDescriptor::double(
+                    "falloff",
+                    "Radial Falloff",
+                    "Exponent shaping dispersion from center toward corners (higher keeps center sharper)",
+                    1.5,
+                    0.5,
+                    4.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        ChromaticSplit::from_params(params)
+            .is_neutral()
+            .then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let split = ChromaticSplit::from_params(params);
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+        if split.is_neutral() {
+            return output.copy_from(src);
+        }
+
+        let max_x = width.saturating_sub(1) as f32;
+        let max_y = height.saturating_sub(1) as f32;
+        let aspect = safe_div_f32(width as f32, height as f32, 1.0);
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = safe_div_f32(y as f32, max_y, 0.5);
+            for (x, o) in out_row.iter_mut().enumerate() {
+                let u = safe_div_f32(x as f32, max_x, 0.5);
+                *o = split.sample(src, u, v, aspect);
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Sapphirus suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -523,7 +704,11 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
 /// Instantiates every plugin in the Sapphirus suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
-    vec![Box::new(OpticalGlowEffect), Box::new(StrayLightEffect)]
+    vec![
+        Box::new(OpticalGlowEffect),
+        Box::new(StrayLightEffect),
+        Box::new(ChromaticSplitEffect),
+    ]
 }
 
 bulldog_ofx::register_ofx_suite!(
@@ -540,6 +725,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(StrayLightEffect)
+    ),
+    (
+        SAPPHIRUS_CHROMATIC_SPLIT,
+        c"br.com.bulldog.complements.sapphirus.chromatic_split",
+        1,
+        0,
+        || Box::new(ChromaticSplitEffect)
     ),
 );
 
@@ -674,5 +866,57 @@ mod tests {
                 assert!(c.is_finite() && c >= 0.0, "{out:?}");
             }
         }
+    }
+
+    #[test]
+    fn chromatic_split_fringes_edges_while_keeping_center_aligned() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(25, 25).unwrap();
+        // Horizontal white ramp in R=G=B: radial shift separates R and B away from center.
+        for y in 0..25u32 {
+            for x in 0..25u32 {
+                let v = x as f32 / 24.0;
+                src.set_pixel(x, y, Rgba32F::new(v, v, v, 1.0));
+            }
+        }
+
+        let mut params = ParamSet::defaults_from(&ChromaticSplitEffect.descriptor().params);
+        params.insert("strength", ParamValue::Double(0.08));
+        let mut out = pool.acquire(1, 1).unwrap();
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: bulldog_core::RectI::new(0, 0, 25, 25),
+            rod: RectD::new(0.0, 0.0, 25.0, 25.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        ChromaticSplitEffect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+
+        // Optical center has zero separation: R == G == B == 0.5.
+        let center = out.get_pixel(12, 12).unwrap();
+        assert!((center.r - center.g).abs() < 1e-5 && (center.b - center.g).abs() < 1e-5);
+
+        // Near right edge (x = 22), Red samples closer to center (darker) and Blue outward (brighter).
+        let edge = out.get_pixel(22, 12).unwrap();
+        assert!(edge.b > edge.g && edge.g > edge.r, "{edge:?}");
+
+        // Identity checks.
+        params.insert("strength", ParamValue::Double(0.0));
+        assert_eq!(
+            ChromaticSplitEffect.is_identity(&params, 0.0),
+            Some(IdentityClip::Source)
+        );
     }
 }

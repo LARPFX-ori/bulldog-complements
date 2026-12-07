@@ -148,14 +148,17 @@ impl EffectPlugin for OpticalGlowEffect {
             let start = (y as usize).saturating_mul(w_usize);
             if let Some(s_row) = src_pixels.get(start..start + w_usize) {
                 for (s, h_px) in s_row.iter().zip(row.iter_mut()) {
-                    let luma = s.luma_rec709();
+                    let clean = s.sanitized();
+                    let luma = clean.luma_rec709().max(0.0);
                     let excess = (luma - threshold).max(0.0);
                     let weight = if luma > 1e-5 { excess / luma } else { 0.0 };
+                    // Store alpha = 1.0 so gaussian_approx_blur convolves highlight radiance
+                    // without unpremultiplying away spatial falloff over transparent regions.
                     *h_px = Rgba32F::new(
-                        s.r * weight * s.a,
-                        s.g * weight * s.a,
-                        s.b * weight * s.a,
-                        s.a,
+                        clean.r.max(0.0) * weight * clean.a,
+                        clean.g.max(0.0) * weight * clean.a,
+                        clean.b.max(0.0) * weight * clean.a,
+                        1.0,
                     );
                 }
             }
@@ -191,26 +194,45 @@ impl EffectPlugin for OpticalGlowEffect {
                 blur_pixels.get(start..start + w_usize),
             ) {
                 for ((s, b), o) in s_row.iter().zip(b_row.iter()).zip(out_row.iter_mut()) {
+                    let clean = s.sanitized();
                     let gr = (b.r * tr * intensity).max(0.0);
                     let gg = (b.g * tg * intensity).max(0.0);
                     let gb = (b.b * tb * intensity).max(0.0);
-                    let (r, g, b_ch) = if blend_mode == 1 {
-                        // Screen blend
+                    let (base_r, base_g, base_b) = if clean.a <= 1e-6 {
+                        (0.0, 0.0, 0.0)
+                    } else {
                         (
-                            1.0 - (1.0 - safe_clamp_f32(s.r, 0.0, 1.0))
-                                * (1.0 - safe_clamp_f32(gr, 0.0, 1.0)),
-                            1.0 - (1.0 - safe_clamp_f32(s.g, 0.0, 1.0))
-                                * (1.0 - safe_clamp_f32(gg, 0.0, 1.0)),
-                            1.0 - (1.0 - safe_clamp_f32(s.b, 0.0, 1.0))
-                                * (1.0 - safe_clamp_f32(gb, 0.0, 1.0)),
+                            clean.r.max(0.0) * clean.a,
+                            clean.g.max(0.0) * clean.a,
+                            clean.b.max(0.0) * clean.a,
                         )
+                    };
+                    let (pre_r, pre_g, pre_b) = if blend_mode == 1 {
+                        // HDR-preserving screen blend in premultiplied linear radiance
+                        let screen = |a: f32, g: f32| {
+                            let sa = safe_clamp_f32(a, 0.0, 1.0);
+                            let sg = safe_clamp_f32(g, 0.0, 1.0);
+                            let hdr = (a - 1.0).max(0.0) + (g - 1.0).max(0.0);
+                            1.0 - (1.0 - sa) * (1.0 - sg) + hdr
+                        };
+                        (screen(base_r, gr), screen(base_g, gg), screen(base_b, gb))
                     } else {
                         // Physical additive HDR blend
-                        (s.r + gr, s.g + gg, s.b + gb)
+                        (base_r + gr, base_g + gg, base_b + gb)
                     };
-                    let glow_luma = (0.2126 * gr + 0.7152 * gg + 0.0722 * gb).min(1.0);
-                    let out_a = safe_clamp_f32(s.a + glow_luma * (1.0 - s.a), 0.0, 1.0);
-                    *o = Rgba32F::new(r, g, b_ch, out_a);
+                    let glow_alpha = safe_clamp_f32(gr.max(gg).max(gb), 0.0, 1.0);
+                    let out_a = safe_clamp_f32(clean.a + glow_alpha * (1.0 - clean.a), 0.0, 1.0);
+                    if out_a <= 1e-6 {
+                        *o = Rgba32F::TRANSPARENT;
+                    } else {
+                        let inv_a = 1.0 / out_a;
+                        *o = Rgba32F::new(
+                            sanitize_f32(pre_r * inv_a, 0.0).max(0.0),
+                            sanitize_f32(pre_g * inv_a, 0.0).max(0.0),
+                            sanitize_f32(pre_b * inv_a, 0.0).max(0.0),
+                            out_a,
+                        );
+                    }
                 }
             }
         });
@@ -784,6 +806,57 @@ mod tests {
         // Identity when intensity == 0
         params.insert("intensity", ParamValue::Double(0.0));
         assert_eq!(effect.is_identity(&params, 0.0), Some(IdentityClip::Source));
+    }
+
+    #[test]
+    fn optical_glow_fades_smoothly_over_transparent_background() {
+        let effect = OpticalGlowEffect;
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        params.insert("threshold", ParamValue::Double(0.3));
+        params.insert("intensity", ParamValue::Double(1.8));
+        params.insert("radius", ParamValue::Double(0.12));
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(48, 48).unwrap();
+        src.pixels_mut().fill(Rgba32F::TRANSPARENT);
+        for y in 22..=26u32 {
+            for x in 22..=26u32 {
+                src.set_pixel(x, y, Rgba32F::new(2.0, 1.8, 1.2, 1.0));
+            }
+        }
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: bulldog_core::RectI::new(0, 0, 48, 48),
+            rod: RectD::new(0.0, 0.0, 48.0, 48.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+
+        let near = out.get_pixel(28, 24).unwrap();
+        let mid = out.get_pixel(32, 24).unwrap();
+        let far = out.get_pixel(36, 24).unwrap();
+        assert!(
+            near.a > mid.a && mid.a > far.a && far.a > 0.0,
+            "bloom must decay smoothly over alpha: near={near:?} mid={mid:?} far={far:?}"
+        );
+        assert!(
+            near.r * near.a > mid.r * mid.a && mid.r * mid.a > far.r * far.a,
+            "premultiplied bloom radiance must decrease with distance"
+        );
+        assert_eq!(out.get_pixel(0, 0).unwrap(), Rgba32F::TRANSPARENT);
     }
 
     fn render_stray(src: &LinearFrame, params: &ParamSet, frame_time: f64) -> LinearFrame {

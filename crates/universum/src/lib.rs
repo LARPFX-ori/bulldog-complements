@@ -149,6 +149,199 @@ impl EffectPlugin for SignalDriftEffect {
     }
 }
 
+/// OpenFX identifier for the Universum Pattern Reveal transition.
+pub const PATTERN_REVEAL_ID: &str = "br.com.bulldog.complements.universum.pattern_reveal";
+
+const REVEAL_PATTERNS: [&str; 3] = ["Line", "Rotary", "Tiles"];
+
+/// Per-pixel reveal schedule: the transition progress (0..1) at which each pixel switches from
+/// the outgoing to the incoming clip.
+#[derive(Debug, Clone, Copy)]
+pub struct RevealSchedule {
+    pattern: usize,
+    dir: (f32, f32),
+    t_min: f32,
+    t_span: f32,
+    start: f32,
+    center: (f32, f32),
+    tile: f32,
+}
+
+impl RevealSchedule {
+    /// `pattern` indexes `Line`, `Rotary`, `Tiles`; `angle_deg` orients the line or the rotary
+    /// start; `tiles` is the number of square tiles across the width.
+    #[must_use]
+    pub fn new(pattern: usize, angle_deg: f32, tiles: u32, width: u32, height: u32) -> Self {
+        let (w, h) = (width as f32, height as f32);
+        let (sin, cos) = angle_deg.to_radians().sin_cos();
+        let corners = [0.0, w * cos, h * sin, w * cos + h * sin];
+        let t_min = corners.iter().copied().fold(f32::INFINITY, f32::min);
+        let t_max = corners.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        Self {
+            pattern,
+            dir: (cos, sin),
+            t_min,
+            t_span: t_max - t_min,
+            start: angle_deg.to_radians(),
+            center: (w * 0.5, h * 0.5),
+            tile: safe_div_f32(w, tiles.max(1) as f32, 1.0),
+        }
+    }
+
+    /// Reveal time in `[0, 1)` for the pixel whose center is at `(x, y)`.
+    #[must_use]
+    pub fn reveal_time(&self, x: f32, y: f32) -> f32 {
+        let at = match self.pattern {
+            1 => {
+                let a = (y - self.center.1).atan2(x - self.center.0) - self.start;
+                a.rem_euclid(TAU) / TAU
+            }
+            2 => {
+                let (u, v) = (x / self.tile, y / self.tile);
+                let parity = (u.floor() as i64 + v.floor() as i64).rem_euclid(2) as f32;
+                0.5 * parity + 0.5 * u.fract()
+            }
+            _ => safe_div_f32(
+                x * self.dir.0 + y * self.dir.1 - self.t_min,
+                self.t_span,
+                0.0,
+            ),
+        };
+        safe_clamp_f32(at, 0.0, 0.999_999)
+    }
+}
+
+/// Blend weight toward the incoming clip for a pixel revealed at `at`. Progress is stretched by
+/// the softness so `0` is fully outgoing and `1` fully incoming even with a soft edge.
+#[inline]
+#[must_use]
+pub fn reveal_weight(at: f32, progress: f32, softness: f32) -> f32 {
+    let p = progress * (1.0 + 2.0 * softness) - softness;
+    if softness <= 1e-6 {
+        return if p > at { 1.0 } else { 0.0 };
+    }
+    let t = safe_clamp_f32((p - at + softness) / (2.0 * softness), 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Two-clip transition revealing the incoming clip along a line, a rotary sweep or a tile grid.
+#[derive(Debug, Default)]
+pub struct PatternRevealTransition;
+
+impl EffectPlugin for PatternRevealTransition {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: PATTERN_REVEAL_ID.to_owned(),
+            label: "Bulldog Pattern Reveal".to_owned(),
+            grouping: "Bulldog Universum".to_owned(),
+            description: "Reveals the incoming clip along a moving line, a rotary sweep around the center, or a two-phase tile grid, with a soft edge.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Transition,
+            params: vec![
+                ParamDescriptor::double(
+                    "Transition",
+                    "Transition",
+                    "Normalized transition progress from outgoing (0.0) to incoming (1.0)",
+                    0.0,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::choice(
+                    "pattern",
+                    "Pattern",
+                    "Shape of the reveal",
+                    0,
+                    &REVEAL_PATTERNS,
+                ),
+                ParamDescriptor::double(
+                    "angle",
+                    "Angle",
+                    "Direction of the line, or start of the rotary sweep, in degrees",
+                    0.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::double(
+                    "softness",
+                    "Softness",
+                    "Width of the soft edge as a fraction of the transition",
+                    0.05,
+                    0.0,
+                    0.5,
+                ),
+                ParamDescriptor::int(
+                    "tiles",
+                    "Tiles",
+                    "Number of square tiles across the width (Tiles pattern)",
+                    8,
+                    2,
+                    64,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let p = params.get_double("Transition", 0.0, 0.0, 1.0);
+        if p <= 1e-6 {
+            Some(IdentityClip::SourceFrom)
+        } else if p >= 1.0 - 1e-6 {
+            Some(IdentityClip::SourceTo)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(from_img) = inputs.source_from else {
+            return Err(CoreError::MissingInputClip("SourceFrom"));
+        };
+        let Some(to_img) = inputs.source_to else {
+            return Err(CoreError::MissingInputClip("SourceTo"));
+        };
+        let progress = params.get_double("Transition", 0.0, 0.0, 1.0) as f32;
+        let softness = params.get_double("softness", 0.05, 0.0, 0.5) as f32;
+        let schedule = RevealSchedule::new(
+            params.get_choice("pattern", 0, REVEAL_PATTERNS.len()),
+            params.get_double("angle", 0.0, -180.0, 180.0) as f32,
+            params.get_int("tiles", 8, 2, 64).unsigned_abs(),
+            from_img.width(),
+            from_img.height(),
+        );
+
+        let width = from_img.width();
+        output.resize_clear(width, from_img.height())?;
+        let (from_px, to_px) = (from_img.pixels(), to_img.pixels());
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            let range = start..start + w_usize;
+            if let (Some(f_row), Some(t_row)) = (from_px.get(range.clone()), to_px.get(range)) {
+                let py = y as f32 + 0.5;
+                for (x, ((f, t), o)) in f_row.iter().zip(t_row).zip(out_row.iter_mut()).enumerate()
+                {
+                    let at = schedule.reveal_time(x as f32 + 0.5, py);
+                    let weight = reveal_weight(at, progress, softness);
+                    *o = f
+                        .sanitized()
+                        .premultiply()
+                        .lerp(t.sanitized().premultiply(), weight)
+                        .unpremultiply();
+                }
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Universum suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -161,16 +354,28 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
 /// Instantiates every plugin in the Universum suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
-    vec![Box::new(SignalDriftEffect)]
+    vec![
+        Box::new(SignalDriftEffect),
+        Box::new(PatternRevealTransition),
+    ]
 }
 
-bulldog_ofx::register_ofx_suite!((
-    UNIVERSUM_SIGNAL_DRIFT,
-    c"br.com.bulldog.complements.universum.signal_drift",
-    1,
-    0,
-    || Box::new(SignalDriftEffect)
-),);
+bulldog_ofx::register_ofx_suite!(
+    (
+        UNIVERSUM_SIGNAL_DRIFT,
+        c"br.com.bulldog.complements.universum.signal_drift",
+        1,
+        0,
+        || Box::new(SignalDriftEffect)
+    ),
+    (
+        UNIVERSUM_PATTERN_REVEAL,
+        c"br.com.bulldog.complements.universum.pattern_reveal",
+        1,
+        0,
+        || Box::new(PatternRevealTransition)
+    ),
+);
 
 #[cfg(test)]
 mod tests {
@@ -218,5 +423,96 @@ mod tests {
             .render(&inputs, &mut b, &params, &ctx, &mut pool)
             .unwrap();
         assert_eq!(a, b);
+    }
+
+    fn reveal_frame(pattern: usize, progress: f64, softness: f64) -> LinearFrame {
+        let (w, h) = (16u32, 8u32);
+        let mut pool = BufferPool::new();
+        let mut from = pool.acquire(w, h).unwrap();
+        let mut to = pool.acquire(w, h).unwrap();
+        from.pixels_mut().fill(Rgba32F::new(1.0, 0.0, 0.0, 1.0));
+        to.pixels_mut().fill(Rgba32F::new(0.0, 0.0, 1.0, 1.0));
+        let mut params = ParamSet::defaults_from(&PatternRevealTransition.descriptor().params);
+        params.insert("pattern", ParamValue::Choice(pattern));
+        params.insert("Transition", ParamValue::Double(progress));
+        params.insert("softness", ParamValue::Double(softness));
+        params.insert("tiles", ParamValue::Int(2));
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, w as i32, h as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(w), f64::from(h)),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::Opaque,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: None,
+            source_from: Some(&from),
+            source_to: Some(&to),
+        };
+        let mut out = pool.acquire(w, h).unwrap();
+        PatternRevealTransition
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+        out
+    }
+
+    fn is_to(out: &LinearFrame, x: u32, y: u32) -> bool {
+        out.get_pixel(x, y).unwrap().b > 0.99
+    }
+
+    #[test]
+    fn pattern_reveal_line_rotary_and_tiles_at_mid_progress() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        // Line at 0 deg sweeps left to right: left half incoming, right half outgoing.
+        let line = reveal_frame(0, 0.5, 0.0);
+        assert!(is_to(&line, 2, 4) && !is_to(&line, 13, 4));
+
+        // Rotary from 0 deg (pointing right, clockwise with y down): first quarter is bottom-right.
+        let rotary = reveal_frame(1, 0.3, 0.0);
+        assert!(is_to(&rotary, 13, 6) && !is_to(&rotary, 2, 6) && !is_to(&rotary, 2, 1));
+
+        // Tiles (2 across, 8 px each): even tiles fill during the first half, odd ones after.
+        let tiles = reveal_frame(2, 0.45, 0.0);
+        assert!(is_to(&tiles, 1, 1) && is_to(&tiles, 6, 1) && !is_to(&tiles, 9, 1));
+    }
+
+    #[test]
+    fn pattern_reveal_endpoints_identity_and_hostile_inputs() {
+        let mut params = ParamSet::defaults_from(&PatternRevealTransition.descriptor().params);
+        assert_eq!(
+            PatternRevealTransition.is_identity(&params, 0.0),
+            Some(IdentityClip::SourceFrom)
+        );
+        params.insert("Transition", ParamValue::Double(1.0));
+        assert_eq!(
+            PatternRevealTransition.is_identity(&params, 0.0),
+            Some(IdentityClip::SourceTo)
+        );
+        params.insert("Transition", ParamValue::Double(0.5));
+        assert_eq!(PatternRevealTransition.is_identity(&params, 0.0), None);
+
+        // Softness never leaks the other clip at the ends of the transition.
+        for at in [0.0, 0.3, 0.999_999] {
+            for soft in [0.0, 0.05, 0.5] {
+                assert_eq!(reveal_weight(at, 0.0, soft), 0.0);
+                assert_eq!(reveal_weight(at, 1.0, soft), 1.0);
+            }
+        }
+
+        // 1x1 frames and non-finite angles stay finite and in range.
+        let sched = RevealSchedule::new(1, f32::NAN, 2, 1, 1);
+        assert!((0.0..1.0).contains(&sched.reveal_time(0.5, 0.5)));
+        for pattern in 0..3 {
+            let out = reveal_frame(pattern, 0.5, 0.1);
+            assert!(
+                out.pixels()
+                    .iter()
+                    .all(|p| p.r.is_finite() && p.b.is_finite())
+            );
+        }
     }
 }

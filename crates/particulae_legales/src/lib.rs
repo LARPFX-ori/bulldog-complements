@@ -193,6 +193,281 @@ impl EffectPlugin for AmbientEmbersEffect {
     }
 }
 
+/// OpenFX identifier for the Particulae Legales Weather Drift effect.
+pub const WEATHER_DRIFT_ID: &str = "br.com.bulldog.complements.particulae_legales.weather_drift";
+
+/// Hard upper bound on simulated precipitation particles per frame (§0.5).
+pub const MAX_WEATHER_PARTICLES: usize = 384;
+
+const WEATHER_STYLES: [&str; 2] = ["Snowflakes", "Rain Streaks"];
+const DEFAULT_WEATHER_COLOR: [f64; 4] = [0.92, 0.96, 1.0, 1.0];
+
+#[derive(Clone, Copy)]
+struct WeatherParticle {
+    cx: f32,
+    cy: f32,
+    dir_x: f32,
+    dir_y: f32,
+    half_len: f32,
+    inv_r2: f32,
+    hx: f32,
+    min_y: f32,
+    max_y: f32,
+    alpha: f32,
+}
+
+/// Stateless deterministic parallax falling precipitation (soft bokeh flakes or rain streaks).
+#[derive(Debug, Default)]
+pub struct WeatherDriftEffect;
+
+impl EffectPlugin for WeatherDriftEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: WEATHER_DRIFT_ID.to_owned(),
+            label: "Bulldog Weather Drift".to_owned(),
+            grouping: "Bulldog Particulae Legales".to_owned(),
+            description: "Deterministic parallax precipitation field supporting soft drifting flakes and velocity-aligned rain streaks.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::choice(
+                    "style",
+                    "Style",
+                    "Precipitation silhouette (soft bokeh Snowflakes or elongated Rain Streaks)",
+                    0,
+                    &WEATHER_STYLES,
+                ),
+                ParamDescriptor::double(
+                    "density",
+                    "Density",
+                    "Master opacity of generated precipitation (0 = off)",
+                    0.55,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::int(
+                    "particle_count",
+                    "Particle Count",
+                    "Number of active parallax particles per frame (bounded for safety)",
+                    96,
+                    1,
+                    MAX_WEATHER_PARTICLES as i32,
+                ),
+                ParamDescriptor::double(
+                    "size",
+                    "Particle Size",
+                    "Normalized flake radius or streak thickness relative to frame height",
+                    0.009,
+                    0.002,
+                    0.03,
+                ),
+                ParamDescriptor::double(
+                    "speed",
+                    "Fall Speed",
+                    "Downward fall velocity per timeline unit",
+                    0.6,
+                    0.0,
+                    3.0,
+                ),
+                ParamDescriptor::double(
+                    "wind",
+                    "Wind Drift",
+                    "Horizontal wind drift velocity (negative left, positive right)",
+                    0.15,
+                    -1.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "turbulence",
+                    "Flutter",
+                    "Lateral sinusoidal sway amplitude for drifting flakes",
+                    0.3,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::rgba(
+                    "color",
+                    "Particle Color",
+                    "Linear color tint of flakes or rain streaks",
+                    DEFAULT_WEATHER_COLOR,
+                ),
+                ParamDescriptor::int(
+                    "seed",
+                    "Seed",
+                    "Deterministic seed selecting particle positions, depths, and phases",
+                    42,
+                    0,
+                    999_999,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("density", 0.55, 0.0, 1.0) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let density = params.get_double("density", 0.55, 0.0, 1.0) as f32;
+        if density <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let rain = params.get_choice("style", 0, WEATHER_STYLES.len()) == 1;
+        let count = params.get_int("particle_count", 96, 1, MAX_WEATHER_PARTICLES as i32) as usize;
+        let size = params.get_double("size", 0.009, 0.002, 0.03) as f32;
+        let speed = params.get_double("speed", 0.6, 0.0, 3.0) as f32;
+        let wind = params.get_double("wind", 0.15, -1.0, 1.0) as f32;
+        let turbulence = params.get_double("turbulence", 0.3, 0.0, 1.0) as f32;
+        let [cr, cg, cb, _] = params.get_rgba("color", DEFAULT_WEATHER_COLOR);
+        let seed = params.get_int("seed", 42, 0, 999_999) as u64;
+
+        let t = (sanitize_f64(ctx.frame_time, 0.0) * 0.04) as f32;
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let aspect = safe_div_f32(width as f32, height as f32, 1.0);
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+
+        let mut particles = Vec::with_capacity(count);
+        for idx in 0..count {
+            let mut rng = DeterministicRng::new(0, seed, (idx as u64 + 1).wrapping_mul(0x9e37));
+            let depth = rng.range_f32(0.28, 1.0);
+            let x0 = rng.next_f32();
+            let y0 = rng.next_f32();
+            let vel_jitter = rng.range_f32(0.75, 1.25);
+            let phase = rng.next_f32() * TAU;
+            let freq = rng.range_f32(1.2, 3.2);
+
+            let vy = speed * depth * vel_jitter * if rain { 2.4 } else { 0.65 };
+            let vx = wind * depth * rng.range_f32(0.8, 1.2) * if rain { 1.2 } else { 0.55 };
+            let flutter = if rain {
+                0.0
+            } else {
+                (t * freq + phase).sin() * turbulence * 0.055 * depth
+            };
+
+            let pad = if rain {
+                (size * 8.0 * depth).min(0.18)
+            } else {
+                size * 2.0
+            };
+            let span_y = 1.0 + 2.0 * pad;
+            let span_x = aspect + 2.0 * pad;
+            // OpenFX coordinates are bottom-up (+Y is up), so falling moves in -Y.
+            let cy = (y0 * span_y - t * vy).rem_euclid(span_y) - pad;
+            let cx = (x0 * span_x + t * vx + flutter).rem_euclid(span_x) - pad;
+
+            let (radius, half_len, dir_x, dir_y, alpha) = if rain {
+                let speed_mag = (vx * vx + vy * vy).sqrt();
+                let (dx, dy) = if speed_mag > 1e-4 {
+                    (vx / speed_mag, -vy / speed_mag)
+                } else {
+                    (0.0, -1.0)
+                };
+                let r = (size * 0.24 * (0.5 + 0.7 * depth)).max(0.0014);
+                let hl = (size * 4.5 * depth * (0.4 + 0.6 * speed_mag.min(2.5))).max(r);
+                (r, hl, dx, dy, density * (0.28 + 0.62 * depth))
+            } else {
+                let r = size * (0.45 + 0.95 * depth);
+                (r, 0.0, 0.0, -1.0, density * (0.35 + 0.65 * depth))
+            };
+
+            let hx = dir_x.abs() * half_len + radius;
+            let hy = dir_y.abs() * half_len + radius;
+            particles.push(WeatherParticle {
+                cx,
+                cy,
+                dir_x,
+                dir_y,
+                half_len,
+                inv_r2: safe_div_f32(1.0, radius * radius, 1.0),
+                hx,
+                min_y: cy - hy,
+                max_y: cy + hy,
+                alpha: safe_clamp_f32(alpha, 0.0, 1.0),
+            });
+        }
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let py = (y as f32 + 0.5) * inv_h;
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+
+            // Fixed-size stack bin of particles intersecting this row (zero heap allocation).
+            let mut active = [0usize; MAX_WEATHER_PARTICLES];
+            let mut active_len = 0usize;
+            for (i, p) in particles.iter().enumerate() {
+                if py >= p.min_y
+                    && py <= p.max_y
+                    && let Some(slot) = active.get_mut(active_len)
+                {
+                    *slot = i;
+                    active_len += 1;
+                }
+            }
+
+            if active_len == 0 {
+                out_row.copy_from_slice(s_row);
+                return;
+            }
+
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let px = (x as f32 + 0.5) * inv_w * aspect;
+                let mut cov = 0.0_f32;
+                for &idx in active.iter().take(active_len) {
+                    let Some(p) = particles.get(idx) else {
+                        continue;
+                    };
+                    let rx = px - p.cx;
+                    if rx.abs() > p.hx {
+                        continue;
+                    }
+                    let ry = py - p.cy;
+                    let (d2, taper) = if p.half_len > 1e-6 {
+                        let proj =
+                            safe_clamp_f32(rx * p.dir_x + ry * p.dir_y, -p.half_len, p.half_len);
+                        let qx = rx - p.dir_x * proj;
+                        let qy = ry - p.dir_y * proj;
+                        let end_t = 1.0 - 0.35 * (proj.abs() / p.half_len);
+                        ((qx * qx + qy * qy) * p.inv_r2, end_t)
+                    } else {
+                        ((rx * rx + ry * ry) * p.inv_r2, 1.0)
+                    };
+                    if d2 < 1.0 {
+                        let falloff = 1.0 - d2;
+                        let a_p = falloff * falloff * taper * p.alpha;
+                        cov = 1.0 - (1.0 - cov) * (1.0 - a_p);
+                    }
+                }
+                if cov <= 1e-6 {
+                    *o = *s;
+                } else {
+                    *o = Rgba32F::new(cr, cg, cb, safe_clamp_f32(cov, 0.0, 1.0)).over(*s);
+                }
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Particulae Legales suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -205,16 +480,25 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
 /// Instantiates every plugin in the Particulae Legales suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
-    vec![Box::new(AmbientEmbersEffect)]
+    vec![Box::new(AmbientEmbersEffect), Box::new(WeatherDriftEffect)]
 }
 
-bulldog_ofx::register_ofx_suite!((
-    PARTICULAE_AMBIENT_EMBERS,
-    c"br.com.bulldog.complements.particulae_legales.ambient_embers",
-    1,
-    0,
-    || Box::new(AmbientEmbersEffect)
-),);
+bulldog_ofx::register_ofx_suite!(
+    (
+        PARTICULAE_AMBIENT_EMBERS,
+        c"br.com.bulldog.complements.particulae_legales.ambient_embers",
+        1,
+        0,
+        || Box::new(AmbientEmbersEffect)
+    ),
+    (
+        PARTICULAE_WEATHER_DRIFT,
+        c"br.com.bulldog.complements.particulae_legales.weather_drift",
+        1,
+        0,
+        || Box::new(WeatherDriftEffect)
+    ),
+);
 
 #[cfg(test)]
 mod tests {
@@ -270,5 +554,74 @@ mod tests {
 
         assert_eq!(f100_a, f100_b);
         assert_ne!(f100_a, f5);
+    }
+
+    #[test]
+    fn weather_drift_is_deterministic_handles_snow_and_rain_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = WeatherDriftEffect;
+        let mut id_params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_params, 0.0), None);
+        id_params.insert("density", ParamValue::Double(0.0));
+        assert_eq!(
+            effect.is_identity(&id_params, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(48, 32).unwrap();
+        src.pixels_mut().fill(Rgba32F::TRANSPARENT);
+
+        let mk_ctx = |t: f64| RenderContext {
+            frame_time: t,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 48, 32),
+            rod: RectD::new(0.0, 0.0, 48.0, 32.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+
+        for style in 0..WEATHER_STYLES.len() {
+            let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+            params.insert("style", ParamValue::Choice(style));
+            // Hostile particle count far above ceiling must be clamped cleanly.
+            params.insert("particle_count", ParamValue::Int(10_000_000));
+            params.insert("density", ParamValue::Double(0.85));
+            params.insert("size", ParamValue::Double(0.02));
+
+            let mut f60_a = pool.acquire(1, 1).unwrap();
+            let mut f12 = pool.acquire(1, 1).unwrap();
+            let mut f60_b = pool.acquire(1, 1).unwrap();
+            effect
+                .render(&inputs, &mut f60_a, &params, &mk_ctx(60.0), &mut pool)
+                .unwrap();
+            effect
+                .render(&inputs, &mut f12, &params, &mk_ctx(12.0), &mut pool)
+                .unwrap();
+            effect
+                .render(&inputs, &mut f60_b, &params, &mk_ctx(60.0), &mut pool)
+                .unwrap();
+
+            assert_eq!(f60_a, f60_b);
+            assert_ne!(f60_a, f12);
+            assert!(
+                f60_a.pixels().iter().any(|p| p.a > 0.1 && p.b > 0.5),
+                "style {style} should render visible precipitation over alpha"
+            );
+            assert!(
+                f60_a.pixels().iter().all(|p| p.r.is_finite()
+                    && p.g.is_finite()
+                    && p.b.is_finite()
+                    && p.a.is_finite())
+            );
+        }
     }
 }

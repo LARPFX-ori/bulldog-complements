@@ -451,6 +451,154 @@ impl EffectPlugin for ColorMatteEffect {
     }
 }
 
+/// OpenFX identifier for the Continuus Detail Sharpen effect.
+pub const DETAIL_SHARPEN_ID: &str = "br.com.bulldog.complements.continuus.detail_sharpen";
+
+/// Applies a dead-zone unsharp delta to one straight-alpha linear pixel against its blurred sample.
+#[inline]
+#[must_use]
+pub fn sharpen_pixel(
+    src: Rgba32F,
+    blurred: Rgba32F,
+    amount: f32,
+    threshold: f32,
+    luma_only: bool,
+) -> Rgba32F {
+    let s = src.sanitized();
+    if s.a <= 1e-6 {
+        return Rgba32F::TRANSPARENT;
+    }
+    let b = blurred.sanitized();
+    let dead_zone = |d: f32| {
+        let mag = (d.abs() - threshold).max(0.0);
+        if d >= 0.0 { mag } else { -mag }
+    };
+
+    if luma_only {
+        let delta = dead_zone(s.luma_rec709() - b.luma_rec709()) * amount;
+        Rgba32F::new(
+            sanitize_f32(s.r + delta, 0.0).max(0.0),
+            sanitize_f32(s.g + delta, 0.0).max(0.0),
+            sanitize_f32(s.b + delta, 0.0).max(0.0),
+            s.a,
+        )
+    } else {
+        Rgba32F::new(
+            sanitize_f32(s.r + dead_zone(s.r - b.r) * amount, 0.0).max(0.0),
+            sanitize_f32(s.g + dead_zone(s.g - b.g) * amount, 0.0).max(0.0),
+            sanitize_f32(s.b + dead_zone(s.b - b.b) * amount, 0.0).max(0.0),
+            s.a,
+        )
+    }
+}
+
+/// Resolution-independent linear-light unsharp detail enhancer with luminance threshold.
+#[derive(Debug, Default)]
+pub struct DetailSharpenEffect;
+
+impl EffectPlugin for DetailSharpenEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: DETAIL_SHARPEN_ID.to_owned(),
+            label: "Bulldog Detail Sharpen".to_owned(),
+            grouping: "Bulldog Continuus".to_owned(),
+            description: "Linear-light edge detail enhancer using Gaussian unsharp masking with luminance dead-zone threshold.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "amount",
+                    "Amount",
+                    "Edge contrast gain (0 = off)",
+                    0.75,
+                    0.0,
+                    4.0,
+                ),
+                ParamDescriptor::double(
+                    "radius",
+                    "Radius",
+                    "Detail scale normalized to the shorter frame dimension",
+                    0.004,
+                    0.0,
+                    0.05,
+                ),
+                ParamDescriptor::double(
+                    "threshold",
+                    "Threshold",
+                    "Minimum edge difference required before sharpening (suppresses noise)",
+                    0.02,
+                    0.0,
+                    0.5,
+                ),
+                ParamDescriptor::boolean(
+                    "luma_only",
+                    "Luminance Only",
+                    "Apply sharpening along Rec.709 luminance to prevent color fringing",
+                    true,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let amount = params.get_double("amount", 0.75, 0.0, 4.0);
+        let radius = params.get_double("radius", 0.004, 0.0, 0.05);
+        (amount <= 1e-6 || radius <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let amount = params.get_double("amount", 0.75, 0.0, 4.0) as f32;
+        let radius_norm = params.get_double("radius", 0.004, 0.0, 0.05);
+        let threshold = params.get_double("threshold", 0.02, 0.0, 0.5) as f32;
+        let luma_only = params.get_bool("luma_only", true);
+
+        let width = src.width();
+        let height = src.height();
+        let radius_px = normalized_radius_to_pixels(radius_norm, width, height, MAX_BLUR_RADIUS_PX);
+        if amount <= 1e-6 || radius_px == 0 {
+            return output.copy_from(src);
+        }
+
+        let mut blurred = pool.acquire(width, height)?;
+        let mut scratch = pool.acquire(width, height)?;
+        let blur_res = gaussian_approx_blur(src, &mut blurred, &mut scratch, radius_px, ctx.abort);
+        pool.release(scratch);
+        if let Err(err) = blur_res {
+            pool.release(blurred);
+            return Err(err);
+        }
+
+        output.resize_clear(width, height)?;
+        let src_pixels = src.pixels();
+        let blur_pixels = blurred.pixels();
+        let w_usize = width as usize;
+        let res = render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            if let (Some(s_row), Some(b_row)) = (
+                src_pixels.get(start..start + w_usize),
+                blur_pixels.get(start..start + w_usize),
+            ) {
+                for ((s, b), o) in s_row.iter().zip(b_row.iter()).zip(out_row.iter_mut()) {
+                    *o = sharpen_pixel(*s, *b, amount, threshold, luma_only);
+                }
+            }
+        });
+        pool.release(blurred);
+        res
+    }
+}
+
 /// Returns static descriptors for every plugin in the Continuus suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -467,6 +615,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(SoftBlurEffect),
         Box::new(BrightnessMatteEffect),
         Box::new(ColorMatteEffect),
+        Box::new(DetailSharpenEffect),
     ]
 }
 
@@ -492,6 +641,13 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(ColorMatteEffect)
     ),
+    (
+        CONTINUUS_DETAIL_SHARPEN,
+        c"br.com.bulldog.complements.continuus.detail_sharpen",
+        1,
+        0,
+        || Box::new(DetailSharpenEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -508,12 +664,13 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 3);
+        assert_eq!(ofx_plugin_count(), 4);
         assert!(!ofx_plugin(0).is_null());
         assert!(ofx_plugin(-1).is_null());
         assert!(!ofx_plugin(1).is_null());
         assert!(!ofx_plugin(2).is_null());
-        assert!(ofx_plugin(3).is_null());
+        assert!(!ofx_plugin(3).is_null());
+        assert!(ofx_plugin(4).is_null());
     }
 
     #[test]
@@ -787,5 +944,68 @@ mod tests {
                 assert!(c.is_finite() && c >= 0.0, "{out:?}");
             }
         }
+    }
+
+    #[test]
+    fn detail_sharpen_boosts_edges_respects_threshold_and_identity() {
+        use bulldog_core::{BackendKind, NeverAbort, RectI};
+
+        let mut params = ParamSet::defaults_from(&DetailSharpenEffect.descriptor().params);
+        assert_eq!(DetailSharpenEffect.is_identity(&params, 0.0), None);
+        params.insert("amount", ParamValue::Double(0.0));
+        assert_eq!(
+            DetailSharpenEffect.is_identity(&params, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(24, 24).unwrap();
+        // Step edge at x = 12: left = 0.2, right = 0.8.
+        for y in 0..24u32 {
+            for x in 0..24u32 {
+                let v = if x < 12 { 0.2 } else { 0.8 };
+                src.set_pixel(x, y, Rgba32F::new(v, v, v, 1.0));
+            }
+        }
+        let mut active = ParamSet::defaults_from(&DetailSharpenEffect.descriptor().params);
+        active.insert("amount", ParamValue::Double(1.5));
+        active.insert("radius", ParamValue::Double(0.05));
+        active.insert("threshold", ParamValue::Double(0.01));
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 24, 24),
+            rod: RectD::new(0.0, 0.0, 24.0, 24.0),
+            color_space: ColorSpace::Linear,
+            premult: PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        DetailSharpenEffect
+            .render(&inputs, &mut out, &active, &ctx, &mut pool)
+            .unwrap();
+
+        // Dark side right of edge drops below 0.2, bright side rises above 0.8.
+        assert!(out.get_pixel(11, 12).unwrap().r < 0.15);
+        assert!(out.get_pixel(12, 12).unwrap().r > 0.85);
+        // Flat interior far from edge stays unchanged.
+        assert!((out.get_pixel(2, 12).unwrap().r - 0.2).abs() < 1e-4);
+
+        // Threshold suppresses tiny differences.
+        let subtle = sharpen_pixel(
+            Rgba32F::new(0.51, 0.51, 0.51, 1.0),
+            Rgba32F::new(0.50, 0.50, 0.50, 1.0),
+            2.0,
+            0.05,
+            true,
+        );
+        assert!((subtle.r - 0.51).abs() < 1e-6);
     }
 }

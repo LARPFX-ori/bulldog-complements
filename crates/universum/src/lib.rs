@@ -13,8 +13,8 @@
 use core::f32::consts::TAU;
 
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
+    BufferPool, ColorSpace, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin,
+    IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
     frame_time_to_key, hash_2d_signed, hash_u64, render_rows_parallel, safe_clamp_f32,
     safe_div_f32, sanitize_f32, sanitize_f64,
 };
@@ -653,6 +653,304 @@ impl EffectPlugin for FrameTremorEffect {
     }
 }
 
+/// OpenFX identifier for the Universum Ink Contour stylizer.
+pub const INK_CONTOUR_ID: &str = "br.com.bulldog.complements.universum.ink_contour";
+
+const INK_STYLES: [&str; 3] = ["Cel Ink", "Paper Sketch", "Neon Trace"];
+const DEFAULT_INK_COLOR: [f64; 4] = [0.04, 0.04, 0.06, 1.0];
+const DEFAULT_PAPER_COLOR: [f64; 4] = [0.95, 0.92, 0.85, 1.0];
+
+#[inline]
+fn perceptual_rgba(px: Rgba32F) -> Rgba32F {
+    let p = px.sanitized();
+    let a = safe_clamp_f32(p.a, 0.0, 1.0);
+    let c = Rgba32F::new(
+        safe_clamp_f32(p.r, 0.0, 1.0),
+        safe_clamp_f32(p.g, 0.0, 1.0),
+        safe_clamp_f32(p.b, 0.0, 1.0),
+        a,
+    )
+    .from_linear(ColorSpace::Srgb);
+    Rgba32F::new(c.r * a, c.g * a, c.b * a, a)
+}
+
+#[inline]
+fn sobel_channel_sq(top: (f32, f32, f32), mid: (f32, f32), bot: (f32, f32, f32)) -> f32 {
+    let gx = (-top.0 + top.2 - 2.0 * mid.0 + 2.0 * mid.1 - bot.0 + bot.2) * 0.25;
+    let gy = (-top.0 - 2.0 * top.1 - top.2 + bot.0 + 2.0 * bot.1 + bot.2) * 0.25;
+    gx * gx + gy * gy
+}
+
+#[inline]
+fn sobel_vector_mag(
+    top: (Rgba32F, Rgba32F, Rgba32F),
+    mid: (Rgba32F, Rgba32F),
+    bot: (Rgba32F, Rgba32F, Rgba32F),
+) -> f32 {
+    let gr = sobel_channel_sq(
+        (top.0.r, top.1.r, top.2.r),
+        (mid.0.r, mid.1.r),
+        (bot.0.r, bot.1.r, bot.2.r),
+    );
+    let gg = sobel_channel_sq(
+        (top.0.g, top.1.g, top.2.g),
+        (mid.0.g, mid.1.g),
+        (bot.0.g, bot.1.g, bot.2.g),
+    );
+    let gb = sobel_channel_sq(
+        (top.0.b, top.1.b, top.2.b),
+        (mid.0.b, mid.1.b),
+        (bot.0.b, bot.1.b, bot.2.b),
+    );
+    let ga = sobel_channel_sq(
+        (top.0.a, top.1.a, top.2.a),
+        (mid.0.a, mid.1.a),
+        (bot.0.a, bot.1.a, bot.2.a),
+    );
+    gr.max(gg).max(gb).max(ga).sqrt()
+}
+
+#[inline]
+fn neon_vividness(px: Rgba32F) -> f32 {
+    let r = px.r.max(0.0);
+    let g = px.g.max(0.0);
+    let b = px.b.max(0.0);
+    let hi = r.max(g).max(b);
+    let lo = r.min(g).min(b);
+    (hi - lo) + 0.5 * hi
+}
+
+#[inline]
+fn pick_neon_tint(center: Rgba32F, neighbors: [Rgba32F; 4]) -> Rgba32F {
+    let mut best = center.sanitized();
+    let mut best_score = neon_vividness(best);
+    for cand in neighbors {
+        let c = cand.sanitized();
+        let score = neon_vividness(c);
+        if score > best_score {
+            best_score = score;
+            best = c;
+        }
+    }
+    best
+}
+
+#[inline]
+fn quantize_channel(v: f32, steps: f32) -> f32 {
+    let clamped = safe_clamp_f32(v, 0.0, 1.0);
+    (clamped * steps).round() / steps
+}
+
+/// Resolution-independent Sobel edge contour & cel-quantization stylizer (Cel Ink, Paper Sketch,
+/// and luminous Neon Trace).
+#[derive(Debug, Default)]
+pub struct InkContourEffect;
+
+impl EffectPlugin for InkContourEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: INK_CONTOUR_ID.to_owned(),
+            label: "Bulldog Ink Contour".to_owned(),
+            grouping: "Bulldog Universum".to_owned(),
+            description: "Resolution-independent Sobel edge contour and tonal cel stylizer with Cel Ink, Paper Sketch, and Neon Trace modes.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::choice(
+                    "style",
+                    "Style",
+                    "Artistic contour rendering mode (Cel Ink, Paper Sketch, or Neon Trace)",
+                    0,
+                    &INK_STYLES,
+                ),
+                ParamDescriptor::double(
+                    "edge_thickness",
+                    "Line Scale",
+                    "Contour sampling span normalized to the shorter frame dimension",
+                    0.002,
+                    0.0005,
+                    0.015,
+                ),
+                ParamDescriptor::double(
+                    "sensitivity",
+                    "Edge Gain",
+                    "Gradient multiplier controlling contour boldness",
+                    1.8,
+                    0.1,
+                    8.0,
+                ),
+                ParamDescriptor::double(
+                    "threshold",
+                    "Threshold",
+                    "Minimum edge gradient before drawing contours (suppresses flat noise)",
+                    0.08,
+                    0.0,
+                    0.8,
+                ),
+                ParamDescriptor::int(
+                    "levels",
+                    "Tone Levels",
+                    "Number of quantized tonal bands in Cel Ink mode",
+                    6,
+                    2,
+                    16,
+                ),
+                ParamDescriptor::rgba(
+                    "ink_color",
+                    "Ink Color",
+                    "Contour ink color for Cel Ink and Paper Sketch styles",
+                    DEFAULT_INK_COLOR,
+                ),
+                ParamDescriptor::rgba(
+                    "paper_color",
+                    "Paper Color",
+                    "Background color used in Paper Sketch style",
+                    DEFAULT_PAPER_COLOR,
+                ),
+                ParamDescriptor::double(
+                    "mix",
+                    "Mix",
+                    "Blend between original image (0.0) and stylized contours (1.0)",
+                    1.0,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("mix", 1.0, 0.0, 1.0) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let style = params.get_choice("style", 0, INK_STYLES.len());
+        let thickness = params.get_double("edge_thickness", 0.002, 0.0005, 0.015) as f32;
+        let sensitivity = params.get_double("sensitivity", 1.8, 0.1, 8.0) as f32;
+        let threshold = params.get_double("threshold", 0.08, 0.0, 0.8) as f32;
+        let levels = params.get_int("levels", 6, 2, 16) as f32;
+        let [ir, ig, ib, _] = params.get_rgba("ink_color", DEFAULT_INK_COLOR);
+        let [pr, pg, pb, _] = params.get_rgba("paper_color", DEFAULT_PAPER_COLOR);
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0) as f32;
+
+        if mix <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let w_f = width as f32;
+        let h_f = height as f32;
+        let min_dim = w_f.min(h_f);
+        let inv_w = safe_div_f32(1.0, w_f, 1.0);
+        let inv_h = safe_div_f32(1.0, h_f, 1.0);
+        let step_u = (thickness * safe_div_f32(min_dim, w_f, 1.0)).max(inv_w);
+        let step_v = (thickness * safe_div_f32(min_dim, h_f, 1.0)).max(inv_h);
+        let steps = (levels - 1.0).max(1.0);
+        let ink = Rgba32F::new(ir.max(0.0), ig.max(0.0), ib.max(0.0), 1.0);
+        let paper = Rgba32F::new(pr.max(0.0), pg.max(0.0), pb.max(0.0), 1.0);
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let clean = s.sanitized();
+                if clean.a <= 1e-6 {
+                    *o = Rgba32F::TRANSPARENT;
+                    continue;
+                }
+                let u = (x as f32 + 0.5) * inv_w;
+
+                let raw_tl = src.sample_bilinear(u - step_u, v + step_v, true);
+                let raw_tc = src.sample_bilinear(u, v + step_v, true);
+                let raw_tr = src.sample_bilinear(u + step_u, v + step_v, true);
+                let raw_ml = src.sample_bilinear(u - step_u, v, true);
+                let raw_mr = src.sample_bilinear(u + step_u, v, true);
+                let raw_bl = src.sample_bilinear(u - step_u, v - step_v, true);
+                let raw_bc = src.sample_bilinear(u, v - step_v, true);
+                let raw_br = src.sample_bilinear(u + step_u, v - step_v, true);
+
+                let mag = sobel_vector_mag(
+                    (
+                        perceptual_rgba(raw_tl),
+                        perceptual_rgba(raw_tc),
+                        perceptual_rgba(raw_tr),
+                    ),
+                    (perceptual_rgba(raw_ml), perceptual_rgba(raw_mr)),
+                    (
+                        perceptual_rgba(raw_bl),
+                        perceptual_rgba(raw_bc),
+                        perceptual_rgba(raw_br),
+                    ),
+                );
+                let raw = safe_clamp_f32((mag - threshold) * sensitivity, 0.0, 1.0);
+                let edge = raw * raw * (3.0 - 2.0 * raw);
+
+                let styled = match style {
+                    1 => Rgba32F::new(
+                        paper.r + (ink.r - paper.r) * edge,
+                        paper.g + (ink.g - paper.g) * edge,
+                        paper.b + (ink.b - paper.b) * edge,
+                        clean.a,
+                    ),
+                    2 => {
+                        let tint = pick_neon_tint(clean, [raw_tc, raw_ml, raw_mr, raw_bc]);
+                        let boost = 1.6 * edge;
+                        Rgba32F::new(
+                            sanitize_f32((tint.r.max(0.0) + 0.12) * boost, 0.0).max(0.0),
+                            sanitize_f32((tint.g.max(0.0) + 0.12) * boost, 0.0).max(0.0),
+                            sanitize_f32((tint.b.max(0.0) + 0.12) * boost, 0.0).max(0.0),
+                            clean.a,
+                        )
+                    }
+                    _ => {
+                        let enc = Rgba32F::new(
+                            safe_clamp_f32(clean.r, 0.0, 1.0),
+                            safe_clamp_f32(clean.g, 0.0, 1.0),
+                            safe_clamp_f32(clean.b, 0.0, 1.0),
+                            clean.a,
+                        )
+                        .from_linear(ColorSpace::Srgb);
+                        let q = Rgba32F::new(
+                            quantize_channel(enc.r, steps),
+                            quantize_channel(enc.g, steps),
+                            quantize_channel(enc.b, steps),
+                            clean.a,
+                        )
+                        .to_linear(ColorSpace::Srgb);
+                        Rgba32F::new(
+                            q.r + (ink.r - q.r) * edge,
+                            q.g + (ink.g - q.g) * edge,
+                            q.b + (ink.b - q.b) * edge,
+                            clean.a,
+                        )
+                    }
+                };
+                *o = clean.lerp(styled, mix);
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Universum suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -670,6 +968,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(PatternRevealTransition),
         Box::new(PixelBlocksEffect),
         Box::new(FrameTremorEffect),
+        Box::new(InkContourEffect),
     ]
 }
 
@@ -701,6 +1000,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(FrameTremorEffect)
+    ),
+    (
+        UNIVERSUM_INK_CONTOUR,
+        c"br.com.bulldog.complements.universum.ink_contour",
+        1,
+        0,
+        || Box::new(InkContourEffect)
     ),
 );
 
@@ -1003,5 +1309,127 @@ mod tests {
         for c in [px.r, px.g, px.b, px.a] {
             assert!(c.is_finite(), "{px:?}");
         }
+    }
+
+    #[test]
+    fn ink_contour_traces_edges_across_all_three_styles_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = InkContourEffect;
+        let mut id_params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_params, 0.0), None);
+        id_params.insert("mix", ParamValue::Double(0.0));
+        assert_eq!(
+            effect.is_identity(&id_params, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(32, 32).unwrap();
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                let px = if x < 16 {
+                    Rgba32F::new(0.05, 0.05, 0.08, 1.0)
+                } else {
+                    Rgba32F::new(0.1, 0.85, 0.9, 1.0)
+                };
+                src.set_pixel(x, y, px);
+            }
+        }
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 32, 32),
+            rod: RectD::new(0.0, 0.0, 32.0, 32.0),
+            color_space: ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+
+        // Cel Ink: bright right interior stays bright, edge at x=16 darkens into ink.
+        let mut p = ParamSet::defaults_from(&effect.descriptor().params);
+        p.insert("sensitivity", ParamValue::Double(3.0));
+        effect
+            .render(&inputs, &mut out, &p, &ctx, &mut pool)
+            .unwrap();
+        assert!(out.get_pixel(26, 16).unwrap().g > 0.6);
+        assert!(out.get_pixel(16, 16).unwrap().g < 0.25);
+
+        // Paper Sketch: flat interior is warm paper, edge is dark ink.
+        p.insert("style", ParamValue::Choice(1));
+        effect
+            .render(&inputs, &mut out, &p, &ctx, &mut pool)
+            .unwrap();
+        assert!(out.get_pixel(4, 16).unwrap().r > 0.85);
+        assert!(out.get_pixel(16, 16).unwrap().r < 0.2);
+
+        // Neon Trace: flat interior is dark black, edge glows brightly.
+        p.insert("style", ParamValue::Choice(2));
+        effect
+            .render(&inputs, &mut out, &p, &ctx, &mut pool)
+            .unwrap();
+        assert!(out.get_pixel(4, 16).unwrap().luma_rec709() < 0.02);
+        assert!(out.get_pixel(16, 16).unwrap().luma_rec709() > 0.3);
+    }
+
+    #[test]
+    fn ink_contour_detects_isoluminant_chromatic_edges() {
+        let effect = InkContourEffect;
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(32, 32).unwrap();
+        // Both colors share nearly identical perceptual Rec.709 sRGB luma (~0.45),
+        // so scalar luminance Sobel misses the seam completely while vector RGBA Sobel catches it.
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                let px = if x < 16 {
+                    Rgba32F::new(0.17, 0.17, 0.17, 1.0)
+                } else {
+                    Rgba32F::new(0.88, 0.08, 0.08, 1.0)
+                };
+                src.set_pixel(x, y, px);
+            }
+        }
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 32, 32),
+            rod: RectD::new(0.0, 0.0, 32.0, 32.0),
+            color_space: ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::Opaque,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+
+        // Paper Sketch draws bold dark ink along the isoluminant chromatic boundary.
+        let mut p = ParamSet::defaults_from(&effect.descriptor().params);
+        p.insert("style", ParamValue::Choice(1));
+        effect
+            .render(&inputs, &mut out, &p, &ctx, &mut pool)
+            .unwrap();
+        assert!(out.get_pixel(4, 16).unwrap().r > 0.85);
+        assert!(out.get_pixel(16, 16).unwrap().r < 0.3);
+
+        // Neon Trace outlines both sides of the seam with vivid crimson glow.
+        p.insert("style", ParamValue::Choice(2));
+        effect
+            .render(&inputs, &mut out, &p, &ctx, &mut pool)
+            .unwrap();
+        let seam_grey_side = out.get_pixel(15, 16).unwrap();
+        let seam_red_side = out.get_pixel(16, 16).unwrap();
+        assert!(seam_grey_side.r > 0.8 && seam_grey_side.r > seam_grey_side.g * 2.0);
+        assert!(seam_red_side.r > 0.8 && seam_red_side.r > seam_red_side.g * 2.0);
     }
 }

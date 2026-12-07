@@ -1045,6 +1045,262 @@ impl EffectPlugin for FocalTiltEffect {
     }
 }
 
+/// OpenFX identifier for the Dulcia Nitentia Hue Isolate secondary color effect.
+pub const HUE_ISOLATE_ID: &str = "br.com.bulldog.complements.dulcia_nitentia.hue_isolate";
+
+const DEFAULT_TARGET_COLOR: [f64; 4] = [0.85, 0.12, 0.12, 1.0];
+
+#[inline]
+fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max_c = r.max(g).max(b);
+    let min_c = r.min(g).min(b);
+    let delta = max_c - min_c;
+    let v = max_c;
+    let s = if max_c > 1e-6 { delta / max_c } else { 0.0 };
+    let h = if delta <= 1e-6 {
+        0.0
+    } else if (max_c - r).abs() <= 1e-7 {
+        60.0 * ((g - b) / delta).rem_euclid(6.0)
+    } else if (max_c - g).abs() <= 1e-7 {
+        60.0 * ((b - r) / delta + 2.0)
+    } else {
+        60.0 * ((r - g) / delta + 4.0)
+    };
+    (h.rem_euclid(360.0), safe_clamp_f32(s, 0.0, 1.0), v.max(0.0))
+}
+
+#[inline]
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let s = safe_clamp_f32(s, 0.0, 1.0);
+    let v = v.max(0.0);
+    if s <= 1e-6 {
+        return (v, v, v);
+    }
+    let sector = h.rem_euclid(360.0) / 60.0;
+    let i = sector.floor() as i32;
+    let f = sector - i as f32;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - s * f);
+    let t = v * (1.0 - s * (1.0 - f));
+    match i.rem_euclid(6) {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    }
+}
+
+/// Secondary HSV hue selection, color isolation, and hue replacement in HDR-safe linear light.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HueIsolator {
+    target_hue: f32,
+    hue_range: f32,
+    softness: f32,
+    min_sat: f32,
+    hue_shift: f32,
+    in_sat: f32,
+    out_sat: f32,
+    invert: bool,
+}
+
+impl HueIsolator {
+    /// Reads secondary hue isolation parameters from an OpenFX `ParamSet`.
+    #[must_use]
+    pub fn from_params(params: &ParamSet) -> Self {
+        let [tr, tg, tb, _] = params.get_rgba("target_color", DEFAULT_TARGET_COLOR);
+        let enc_target =
+            Rgba32F::new(tr.max(0.0), tg.max(0.0), tb.max(0.0), 1.0).from_linear(ColorSpace::Srgb);
+        let (target_hue, _, _) = rgb_to_hsv(enc_target.r, enc_target.g, enc_target.b);
+        Self {
+            target_hue,
+            hue_range: params.get_double("hue_range", 30.0, 1.0, 180.0) as f32,
+            softness: params.get_double("softness", 20.0, 0.0, 90.0) as f32,
+            min_sat: params.get_double("min_saturation", 0.15, 0.0, 1.0) as f32,
+            hue_shift: params.get_double("hue_shift", 0.0, -180.0, 180.0) as f32,
+            in_sat: params.get_double("in_saturation", 1.0, 0.0, 2.5) as f32,
+            out_sat: params.get_double("outside_saturation", 0.0, 0.0, 2.0) as f32,
+            invert: params.get_bool("invert", false),
+        }
+    }
+
+    /// Returns `true` when neither hue nor saturation changes inside or outside the selection.
+    #[must_use]
+    pub fn is_neutral(&self) -> bool {
+        self.hue_shift.abs() <= 1e-6
+            && (self.in_sat - 1.0).abs() <= 1e-6
+            && (self.out_sat - 1.0).abs() <= 1e-6
+    }
+
+    /// Applies secondary hue isolation / replacement to one straight-alpha linear pixel.
+    #[inline]
+    #[must_use]
+    pub fn apply(&self, px: Rgba32F) -> Rgba32F {
+        let p = px.sanitized();
+        if p.a <= 1e-6 {
+            return Rgba32F::TRANSPARENT;
+        }
+        let clipped = Rgba32F::new(
+            safe_clamp_f32(p.r, 0.0, 1.0),
+            safe_clamp_f32(p.g, 0.0, 1.0),
+            safe_clamp_f32(p.b, 0.0, 1.0),
+            p.a,
+        );
+        let enc = clipped.from_linear(ColorSpace::Srgb);
+        let (h, s, v) = rgb_to_hsv(enc.r, enc.g, enc.b);
+
+        let raw_dh = (h - self.target_hue).rem_euclid(360.0);
+        let dh = raw_dh.min(360.0 - raw_dh);
+        let hue_mask = if self.softness <= 1e-5 {
+            if dh <= self.hue_range { 1.0 } else { 0.0 }
+        } else {
+            let t = safe_clamp_f32((dh - self.hue_range) / self.softness, 0.0, 1.0);
+            1.0 - t * t * (3.0 - 2.0 * t)
+        };
+        let sat_gate = if self.min_sat <= 1e-5 {
+            1.0
+        } else {
+            let lo = 0.5 * self.min_sat;
+            let t = safe_clamp_f32((s - lo) / (self.min_sat - lo).max(1e-5), 0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let mut mask = hue_mask * sat_gate;
+        if self.invert {
+            mask = 1.0 - mask;
+        }
+
+        let h_new = (h + self.hue_shift * mask).rem_euclid(360.0);
+        let sat_mult = self.out_sat + (self.in_sat - self.out_sat) * mask;
+        let s_new = safe_clamp_f32(s * sat_mult, 0.0, 1.0);
+        let (nr, ng, nb) = hsv_to_rgb(h_new, s_new, v);
+        let lin = Rgba32F::new(nr, ng, nb, p.a).to_linear(ColorSpace::Srgb);
+        // Preserve HDR headroom above 1.0 cleanly.
+        Rgba32F::new(
+            sanitize_f32(lin.r + (p.r - clipped.r).max(0.0), 0.0).max(0.0),
+            sanitize_f32(lin.g + (p.g - clipped.g).max(0.0), 0.0).max(0.0),
+            sanitize_f32(lin.b + (p.b - clipped.b).max(0.0), 0.0).max(0.0),
+            p.a,
+        )
+    }
+}
+
+/// Secondary color isolation and hue-band replacement filter.
+#[derive(Debug, Default)]
+pub struct HueIsolateEffect;
+
+impl EffectPlugin for HueIsolateEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: HUE_ISOLATE_ID.to_owned(),
+            label: "Bulldog Hue Isolate".to_owned(),
+            grouping: "Bulldog Dulcia Nitentia".to_owned(),
+            description: "Isolates, desaturates, or shifts a selected hue band with smooth angular falloff and HDR preservation.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::rgba(
+                    "target_color",
+                    "Target Color",
+                    "Reference color defining the center hue of the secondary selection",
+                    DEFAULT_TARGET_COLOR,
+                ),
+                ParamDescriptor::double(
+                    "hue_range",
+                    "Hue Width",
+                    "Half-width of the selected hue band in degrees",
+                    30.0,
+                    1.0,
+                    180.0,
+                ),
+                ParamDescriptor::double(
+                    "softness",
+                    "Edge Softness",
+                    "Smooth feathering angle outside the selected hue band in degrees",
+                    20.0,
+                    0.0,
+                    90.0,
+                ),
+                ParamDescriptor::double(
+                    "min_saturation",
+                    "Min Saturation",
+                    "Minimum saturation required before pixels join the hue selection",
+                    0.15,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "hue_shift",
+                    "Hue Shift",
+                    "Hue rotation in degrees applied to the selected band",
+                    0.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::double(
+                    "in_saturation",
+                    "Inside Saturation",
+                    "Saturation multiplier applied inside the selected hue band",
+                    1.0,
+                    0.0,
+                    2.5,
+                ),
+                ParamDescriptor::double(
+                    "outside_saturation",
+                    "Outside Saturation",
+                    "Saturation multiplier outside the selected hue band (0 = monochrome isolation)",
+                    0.0,
+                    0.0,
+                    2.0,
+                ),
+                ParamDescriptor::boolean(
+                    "invert",
+                    "Invert Selection",
+                    "Swap inside and outside hue masks",
+                    false,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        HueIsolator::from_params(params)
+            .is_neutral()
+            .then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let iso = HueIsolator::from_params(params);
+        if iso.is_neutral() {
+            return output.copy_from(src);
+        }
+        let width = src.width();
+        output.resize_clear(width, src.height())?;
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            if let Some(s_row) = src_pixels.get(start..start + w_usize) {
+                for (s, o) in s_row.iter().zip(out_row.iter_mut()) {
+                    *o = iso.apply(*s);
+                }
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Dulcia Nitentia suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -1064,6 +1320,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(SilverRetainEffect),
         Box::new(FilmScatterEffect),
         Box::new(FocalTiltEffect),
+        Box::new(HueIsolateEffect),
     ]
 }
 
@@ -1109,6 +1366,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(FocalTiltEffect)
+    ),
+    (
+        DULCIA_HUE_ISOLATE,
+        c"br.com.bulldog.complements.dulcia_nitentia.hue_isolate",
+        1,
+        0,
+        || Box::new(HueIsolateEffect)
     ),
 );
 
@@ -1580,5 +1844,50 @@ mod tests {
             spot_mid > 0.9 && corner < 0.15,
             "mid={spot_mid} corner={corner}"
         );
+    }
+
+    #[test]
+    fn hue_isolate_selects_and_shifts_target_hue_while_desaturating_others() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let mut neutral = ParamSet::defaults_from(&HueIsolateEffect.descriptor().params);
+        assert_eq!(HueIsolateEffect.is_identity(&neutral, 0.0), None);
+        neutral.insert("outside_saturation", ParamValue::Double(1.0));
+        assert_eq!(
+            HueIsolateEffect.is_identity(&neutral, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let defaults = ParamSet::defaults_from(&HueIsolateEffect.descriptor().params);
+        let iso = HueIsolator::from_params(&defaults);
+        let red = Rgba32F::new(0.85, 0.08, 0.08, 1.0);
+        let blue = Rgba32F::new(0.05, 0.1, 0.85, 1.0);
+
+        let kept_red = iso.apply(red);
+        assert!(kept_red.r > 0.75 && kept_red.g < 0.15, "{kept_red:?}");
+        let grey_blue = iso.apply(blue);
+        assert!(
+            (grey_blue.r - grey_blue.g).abs() < 1e-4 && (grey_blue.g - grey_blue.b).abs() < 1e-4,
+            "{grey_blue:?}"
+        );
+
+        // Hue shift (+120 deg) with outside_saturation=1 rotates red -> green, leaves blue intact.
+        let mut shift_p = neutral;
+        shift_p.insert("hue_shift", ParamValue::Double(120.0));
+        let shifter = HueIsolator::from_params(&shift_p);
+        let greened = shifter.apply(red);
+        assert!(greened.g > 0.7 && greened.r < 0.15, "{greened:?}");
+        let untouched_blue = shifter.apply(blue);
+        assert!(untouched_blue.b > 0.75 && untouched_blue.r < 0.1);
+
+        // Transparent and non-finite pixels stay safe.
+        assert_eq!(
+            iso.apply(Rgba32F::new(1.0, 0.0, 0.0, 0.0)),
+            Rgba32F::TRANSPARENT
+        );
+        let nan = iso.apply(Rgba32F::new(f32::NAN, f32::INFINITY, -2.0, 1.0));
+        for c in [nan.r, nan.g, nan.b, nan.a] {
+            assert!(c.is_finite() && c >= 0.0, "{nan:?}");
+        }
     }
 }

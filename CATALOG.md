@@ -5,6 +5,7 @@ Todos os identificadores OpenFX seguem o prefixo `br.com.bulldog.complements.<su
 | Suíte | Bundle | Identificador OpenFX | Nome de Exibição | Contexto | RoD/RoI | IsIdentity | Backend | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Continuus** | `BulldogContinuus.ofx.bundle` | `br.com.bulldog.complements.continuus.soft_blur` | Bulldog Soft Blur | Filter | Expande | Sim (`radius=0` ou `mix=0`) | CPU (rayon) | Implementado |
+| **Continuus** | `BulldogContinuus.ofx.bundle` | `br.com.bulldog.complements.continuus.brightness_matte` | Bulldog Brightness Matte | Filter | Preserva | Sim (`threshold=0`, `softness=0`, sem inverter) | CPU (rayon) | Implementado |
 | **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.optical_glow` | Bulldog Optical Glow | Filter | Expande | Sim (`intensity=0`) | CPU (rayon) | Implementado |
 | **Dulcia Nitentia** | `BulldogDulciaNitentia.ofx.bundle` | `br.com.bulldog.complements.dulcia_nitentia.optical_vignette` | Bulldog Optical Vignette | Filter | Preserva | Sim (`strength=0` e `grain=0`) | CPU (rayon) | Implementado |
 | **Dulcia Nitentia** | `BulldogDulciaNitentia.ofx.bundle` | `br.com.bulldog.complements.dulcia_nitentia.cdl_grade` | Bulldog Tone Wheels | Filter | Preserva | Sim (slope=1, offset=0, power=1, saturation=1) | CPU (rayon) | Implementado |

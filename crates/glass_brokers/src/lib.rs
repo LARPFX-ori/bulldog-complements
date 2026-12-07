@@ -10,12 +10,12 @@
     clippy::unreachable
 )]
 
-use core::f32::consts::PI;
+use core::f32::consts::{PI, TAU};
 
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
     LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F, hash_2d,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f32,
 };
 
 /// OpenFX identifier for the Glass Brokers Facet Wipe 3D transition.
@@ -277,6 +277,197 @@ impl EffectPlugin for PixelSmearEffect {
     }
 }
 
+/// OpenFX identifier for the Glass Brokers Sector Mirror effect.
+pub const SECTOR_MIRROR_ID: &str = "br.com.bulldog.complements.glass_brokers.sector_mirror";
+
+#[inline]
+fn mirror_unit(t: f32) -> f32 {
+    let clean = sanitize_f32(t, 0.5);
+    let m = clean.rem_euclid(2.0);
+    safe_clamp_f32(if m > 1.0 { 2.0 - m } else { m }, 0.0, 1.0)
+}
+
+/// Polar sector-reflection mapping around a normalized center point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SectorMirror {
+    center: [f32; 2],
+    wedge: f32,
+    half_wedge: f32,
+    rotation_rad: f32,
+    source_angle_rad: f32,
+    inv_zoom: f32,
+    mix: f32,
+}
+
+impl SectorMirror {
+    /// Reads the symmetry settings from effect parameters.
+    #[must_use]
+    pub fn from_params(params: &ParamSet) -> Self {
+        let sectors = params.get_int("sectors", 6, 1, 24) as f32;
+        let center = params.get_point2d("center", [0.5, 0.5], [0.0, 0.0], [1.0, 1.0]);
+        let rotation_rad = (params.get_double("rotation", 0.0, -180.0, 180.0) as f32).to_radians();
+        let source_angle_rad =
+            (params.get_double("source_angle", 0.0, -180.0, 180.0) as f32).to_radians();
+        let zoom = params.get_double("zoom", 1.0, 0.25, 4.0) as f32;
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0) as f32;
+        Self {
+            center,
+            wedge: TAU / sectors,
+            half_wedge: PI / sectors,
+            rotation_rad,
+            source_angle_rad,
+            inv_zoom: safe_div_f32(1.0, zoom, 1.0),
+            mix,
+        }
+    }
+
+    /// Maps an output UV coordinate `(u, v)` to its reflected source UV in `[0, 1]^2`.
+    #[inline]
+    #[must_use]
+    pub fn map_uv(&self, u: f32, v: f32, aspect: f32) -> (f32, f32) {
+        let aspect = if aspect.is_finite() && aspect > 1e-4 {
+            aspect
+        } else {
+            1.0
+        };
+        let dx = (sanitize_f32(u, self.center[0]) - self.center[0]) * aspect;
+        let dy = sanitize_f32(v, self.center[1]) - self.center[1];
+        let r = (dx * dx + dy * dy).sqrt() * self.inv_zoom;
+        let theta = dy.atan2(dx) - self.rotation_rad;
+        let local = theta.rem_euclid(self.wedge);
+        let folded = if local > self.half_wedge {
+            self.wedge - local
+        } else {
+            local
+        };
+        let angle = folded + self.source_angle_rad;
+        let (sin_a, cos_a) = angle.sin_cos();
+        let su = self.center[0] + (r * cos_a) / aspect;
+        let sv = self.center[1] + r * sin_a;
+        (mirror_unit(su), mirror_unit(sv))
+    }
+}
+
+/// Folds the image around a movable center into mirrored polar symmetry sectors.
+#[derive(Debug, Default)]
+pub struct SectorMirrorEffect;
+
+impl EffectPlugin for SectorMirrorEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: SECTOR_MIRROR_ID.to_owned(),
+            label: "Bulldog Sector Mirror".to_owned(),
+            grouping: "Bulldog Glass Brokers".to_owned(),
+            description:
+                "Folds the frame around a movable center into seamless mirrored polar sectors."
+                    .to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::int(
+                    "sectors",
+                    "Sectors",
+                    "Number of mirrored symmetry sectors around the center",
+                    6,
+                    1,
+                    24,
+                ),
+                ParamDescriptor::point2d(
+                    "center",
+                    "Center",
+                    "Normalized symmetry center position",
+                    [0.5, 0.5],
+                    [0.0, 0.0],
+                    [1.0, 1.0],
+                ),
+                ParamDescriptor::double(
+                    "rotation",
+                    "Rotation",
+                    "Output orientation of the symmetry axes in degrees",
+                    0.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::double(
+                    "source_angle",
+                    "Source Angle",
+                    "Angle in degrees selecting which source wedge is reflected",
+                    0.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::double(
+                    "zoom",
+                    "Zoom",
+                    "Radial magnification inside the mirrored chamber",
+                    1.0,
+                    0.25,
+                    4.0,
+                ),
+                ParamDescriptor::double(
+                    "mix",
+                    "Mix",
+                    "Blend between original frame (0) and full symmetry (1)",
+                    1.0,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("mix", 1.0, 0.0, 1.0) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let cfg = SectorMirror::from_params(params);
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+        if cfg.mix <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let max_x = width.saturating_sub(1) as f32;
+        let max_y = height.saturating_sub(1) as f32;
+        let aspect = safe_div_f32(width as f32, height as f32, 1.0);
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = safe_div_f32(y as f32, max_y, 0.5);
+            let start = (y as usize).saturating_mul(w_usize);
+            if let Some(s_row) = src_pixels.get(start..start + w_usize) {
+                for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                    let u = safe_div_f32(x as f32, max_x, 0.5);
+                    let (su, sv) = cfg.map_uv(u, v, aspect);
+                    let sampled = src.sample_bilinear(su, sv, true);
+                    *o = if cfg.mix >= 1.0 - 1e-6 {
+                        sampled
+                    } else {
+                        s.sanitized()
+                            .premultiply()
+                            .lerp(sampled.premultiply(), cfg.mix)
+                            .unpremultiply()
+                    };
+                }
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Glass Brokers suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -289,7 +480,11 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
 /// Instantiates every plugin in the Glass Brokers suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
-    vec![Box::new(FacetWipeTransition), Box::new(PixelSmearEffect)]
+    vec![
+        Box::new(FacetWipeTransition),
+        Box::new(PixelSmearEffect),
+        Box::new(SectorMirrorEffect),
+    ]
 }
 
 bulldog_ofx::register_ofx_suite!(
@@ -306,6 +501,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(PixelSmearEffect)
+    ),
+    (
+        GLASS_BROKERS_SECTOR_MIRROR,
+        c"br.com.bulldog.complements.glass_brokers.sector_mirror",
+        1,
+        0,
+        || Box::new(SectorMirrorEffect)
     ),
 );
 
@@ -452,6 +654,87 @@ mod tests {
             for c in [px.r, px.g, px.b, px.a] {
                 assert!(c.is_finite(), "{px:?}");
             }
+        }
+    }
+
+    fn render_mirror(src: &LinearFrame, params: &ParamSet) -> LinearFrame {
+        let mut pool = BufferPool::new();
+        let mut out = pool.acquire(1, 1).unwrap();
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, src.width() as i32, src.height() as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(src.width()), f64::from(src.height())),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(src),
+            source_from: None,
+            source_to: None,
+        };
+        SectorMirrorEffect
+            .render(&inputs, &mut out, params, &ctx, &mut pool)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn sector_mirror_is_symmetric_across_wedges() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        // 4 sectors around (0.5, 0.5) on a square frame: all 4 quadrants match radially.
+        let mut params = ParamSet::defaults_from(&SectorMirrorEffect.descriptor().params);
+        params.insert("sectors", ParamValue::Int(4));
+        let cfg = SectorMirror::from_params(&params);
+
+        let a = cfg.map_uv(0.7, 0.6, 1.0);
+        let b = cfg.map_uv(0.3, 0.6, 1.0);
+        let c = cfg.map_uv(0.7, 0.4, 1.0);
+        let d = cfg.map_uv(0.3, 0.4, 1.0);
+        for other in [b, c, d] {
+            assert!((a.0 - other.0).abs() < 1e-5, "{a:?} vs {other:?}");
+            assert!((a.1 - other.1).abs() < 1e-5, "{a:?} vs {other:?}");
+        }
+
+        // Rendered square gradient exhibits horizontal and vertical symmetry.
+        let src = gradient(17, 17);
+        let out = render_mirror(&src, &params);
+        let p_tl = out.get_pixel(3, 5).unwrap();
+        let p_tr = out.get_pixel(13, 5).unwrap();
+        let p_bl = out.get_pixel(3, 11).unwrap();
+        for other in [p_tr, p_bl] {
+            assert!((p_tl.r - other.r).abs() < 1e-4 && (p_tl.g - other.g).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn sector_mirror_identity_and_hostile_inputs() {
+        let mut params = ParamSet::defaults_from(&SectorMirrorEffect.descriptor().params);
+        assert_eq!(SectorMirrorEffect.is_identity(&params, 0.0), None);
+        params.insert("mix", ParamValue::Double(0.0));
+        assert_eq!(
+            SectorMirrorEffect.is_identity(&params, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let src = gradient(9, 5);
+        assert_eq!(render_mirror(&src, &params), src);
+
+        // 1x1 and non-finite pixels/coordinates stay finite and in range.
+        let active = ParamSet::defaults_from(&SectorMirrorEffect.descriptor().params);
+        let cfg = SectorMirror::from_params(&active);
+        let (su, sv) = cfg.map_uv(f32::NAN, f32::INFINITY, 0.0);
+        assert!((0.0..=1.0).contains(&su) && (0.0..=1.0).contains(&sv));
+
+        let mut pool = BufferPool::new();
+        let mut tiny = pool.acquire(1, 1).unwrap();
+        tiny.pixels_mut()[0] = Rgba32F::new(f32::NAN, f32::INFINITY, 0.4, 1.0);
+        let px = render_mirror(&tiny, &active).get_pixel(0, 0).unwrap();
+        for c in [px.r, px.g, px.b, px.a] {
+            assert!(c.is_finite(), "{px:?}");
         }
     }
 }

@@ -795,7 +795,7 @@ impl EffectPlugin for RadialBeamsEffect {
                     "samples",
                     "Ray Samples",
                     "Number of radial march steps per pixel (higher is smoother)",
-                    24,
+                    32,
                     4,
                     MAX_BEAM_SAMPLES as i32,
                 ),
@@ -827,7 +827,7 @@ impl EffectPlugin for RadialBeamsEffect {
         let decay = params.get_double("decay", 0.7, 0.05, 1.0) as f32;
         let [tr, tg, tb, _] = params.get_rgba("tint", DEFAULT_BEAM_TINT);
         let screen_blend = params.get_choice("blend_mode", 0, BEAM_BLEND_MODES.len()) == 1;
-        let samples = params.get_int("samples", 24, 4, MAX_BEAM_SAMPLES as i32) as usize;
+        let samples = params.get_int("samples", 32, 4, MAX_BEAM_SAMPLES as i32) as usize;
 
         if intensity <= 1e-6 || length <= 1e-6 {
             return output.copy_from(src);
@@ -864,8 +864,12 @@ impl EffectPlugin for RadialBeamsEffect {
                 let u = (x as f32 + 0.5) * inv_w;
                 let step_u = (sx - u) * step_scale;
                 let step_v = (sy - v) * step_scale;
-                let mut su = u + 0.5 * step_u;
-                let mut sv = v + 0.5 * step_v;
+                // Deterministic Interleaved Gradient Noise jitter eliminates stepped banding.
+                let dither = (52.982_918_f32
+                    * (0.067_110_56_f32 * x as f32 + 0.005_837_15_f32 * y as f32).fract())
+                .fract();
+                let mut su = u + dither * step_u;
+                let mut sv = v + dither * step_v;
 
                 let (mut acc_r, mut acc_g, mut acc_b) = (0.0_f32, 0.0_f32, 0.0_f32);
                 for &w in weights.iter().take(samples) {

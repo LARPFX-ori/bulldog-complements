@@ -10,11 +10,14 @@
     clippy::unreachable
 )]
 
+use core::f32::consts::TAU;
+
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
     BufferPool, ColorSpace, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin,
     IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs,
-    Rgba32F, normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32, sanitize_f32,
+    Rgba32F, normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    sanitize_f32,
 };
 
 /// OpenFX identifier for the Continuus Soft Blur effect.
@@ -599,6 +602,193 @@ impl EffectPlugin for DetailSharpenEffect {
     }
 }
 
+/// OpenFX identifier for the Continuus Kinetic Blur effect.
+pub const KINETIC_BLUR_ID: &str = "br.com.bulldog.complements.continuus.kinetic_blur";
+
+/// Hard upper bound on multi-tap integration samples per pixel (§0.5).
+pub const MAX_KINETIC_SAMPLES: usize = 64;
+
+const KINETIC_MODES: [&str; 3] = ["Linear", "Zoom", "Spin"];
+const KINETIC_EDGE_MODES: [&str; 2] = ["Clamp", "Transparent"];
+
+/// Resolution-independent linear-light multi-tap motion blur (linear, radial zoom, and spin).
+#[derive(Debug, Default)]
+pub struct KineticBlurEffect;
+
+impl EffectPlugin for KineticBlurEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: KINETIC_BLUR_ID.to_owned(),
+            label: "Bulldog Kinetic Blur".to_owned(),
+            grouping: "Bulldog Continuus".to_owned(),
+            description: "Resolution-independent linear-light multi-tap blur supporting linear streak, radial zoom, and rotational spin trajectories.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::choice(
+                    "mode",
+                    "Trajectory",
+                    "Blur path geometry (Linear streak, radial Zoom, or rotational Spin)",
+                    0,
+                    &KINETIC_MODES,
+                ),
+                ParamDescriptor::double(
+                    "amount",
+                    "Amount",
+                    "Normalized blur span relative to frame size (0 = off)",
+                    0.04,
+                    0.0,
+                    0.5,
+                ),
+                ParamDescriptor::double(
+                    "angle_deg",
+                    "Angle",
+                    "Streak angle in degrees for Linear mode",
+                    0.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::point2d(
+                    "center",
+                    "Center",
+                    "Normalized anchor point for Zoom and Spin modes",
+                    [0.5, 0.5],
+                    [0.0, 0.0],
+                    [1.0, 1.0],
+                ),
+                ParamDescriptor::int(
+                    "samples",
+                    "Samples",
+                    "Number of linear taps averaged along the blur trajectory",
+                    17,
+                    3,
+                    MAX_KINETIC_SAMPLES as i32,
+                ),
+                ParamDescriptor::choice(
+                    "edge_mode",
+                    "Edge Mode",
+                    "How samples outside the frame boundary are handled",
+                    0,
+                    &KINETIC_EDGE_MODES,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("amount", 0.04, 0.0, 0.5) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let mode = params.get_choice("mode", 0, KINETIC_MODES.len());
+        let amount = params.get_double("amount", 0.04, 0.0, 0.5) as f32;
+        let angle = (params.get_double("angle_deg", 0.0, -180.0, 180.0) as f32).to_radians();
+        let [cx, cy] = params.get_point2d("center", [0.5, 0.5], [0.0, 0.0], [1.0, 1.0]);
+        let samples = params.get_int("samples", 17, 3, MAX_KINETIC_SAMPLES as i32) as usize;
+        let clamp_edge = params.get_choice("edge_mode", 0, KINETIC_EDGE_MODES.len()) == 0;
+
+        if amount <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let w_f = width as f32;
+        let h_f = height as f32;
+        let min_dim = w_f.min(h_f);
+        let inv_w = safe_div_f32(1.0, w_f, 1.0);
+        let inv_h = safe_div_f32(1.0, h_f, 1.0);
+        let aspect = safe_div_f32(w_f, h_f, 1.0);
+        let inv_aspect = safe_div_f32(1.0, aspect, 1.0);
+        let inv_n = 1.0 / samples as f32;
+        let denom = (samples.saturating_sub(1)).max(1) as f32;
+
+        let (sin_a, cos_a) = angle.sin_cos();
+        let lin_dx = cos_a * amount * safe_div_f32(min_dim, w_f, 1.0);
+        let lin_dy = sin_a * amount * safe_div_f32(min_dim, h_f, 1.0);
+
+        // Precompute per-tap factors and spin rotations once per frame (zero per-pixel trig).
+        let mut t_table = [0.0_f32; MAX_KINETIC_SAMPLES];
+        let mut spin_table = [(0.0_f32, 1.0_f32); MAX_KINETIC_SAMPLES];
+        let spin_span = amount * TAU * 0.25;
+        for k in 0..samples {
+            let t = k as f32 / denom - 0.5;
+            if let Some(slot) = t_table.get_mut(k) {
+                *slot = t;
+            }
+            if let Some(slot) = spin_table.get_mut(k) {
+                *slot = (t * spin_span).sin_cos();
+            }
+        }
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            for (x, o) in out_row.iter_mut().enumerate() {
+                let u = (x as f32 + 0.5) * inv_w;
+                let (mut ar, mut ag, mut ab, mut aa) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+
+                match mode {
+                    1 => {
+                        let ru = u - cx;
+                        let rv = v - cy;
+                        for &t in t_table.iter().take(samples) {
+                            let scale = 1.0 + t * amount * 1.6;
+                            let tap = src
+                                .sample_bilinear(cx + ru * scale, cy + rv * scale, clamp_edge)
+                                .premultiply();
+                            ar += tap.r;
+                            ag += tap.g;
+                            ab += tap.b;
+                            aa += tap.a;
+                        }
+                    }
+                    2 => {
+                        let ix = (u - cx) * aspect;
+                        let iy = v - cy;
+                        for &(st, ct) in spin_table.iter().take(samples) {
+                            let rx = ix * ct - iy * st;
+                            let ry = ix * st + iy * ct;
+                            let tap = src
+                                .sample_bilinear(cx + rx * inv_aspect, cy + ry, clamp_edge)
+                                .premultiply();
+                            ar += tap.r;
+                            ag += tap.g;
+                            ab += tap.b;
+                            aa += tap.a;
+                        }
+                    }
+                    _ => {
+                        for &t in t_table.iter().take(samples) {
+                            let tap = src
+                                .sample_bilinear(u + t * lin_dx, v + t * lin_dy, clamp_edge)
+                                .premultiply();
+                            ar += tap.r;
+                            ag += tap.g;
+                            ab += tap.b;
+                            aa += tap.a;
+                        }
+                    }
+                }
+
+                *o = Rgba32F::new(ar * inv_n, ag * inv_n, ab * inv_n, aa * inv_n).unpremultiply();
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Continuus suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -616,6 +806,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(BrightnessMatteEffect),
         Box::new(ColorMatteEffect),
         Box::new(DetailSharpenEffect),
+        Box::new(KineticBlurEffect),
     ]
 }
 
@@ -648,6 +839,13 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(DetailSharpenEffect)
     ),
+    (
+        CONTINUUS_KINETIC_BLUR,
+        c"br.com.bulldog.complements.continuus.kinetic_blur",
+        1,
+        0,
+        || Box::new(KineticBlurEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -664,13 +862,14 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 4);
+        assert_eq!(ofx_plugin_count(), 5);
         assert!(!ofx_plugin(0).is_null());
         assert!(ofx_plugin(-1).is_null());
         assert!(!ofx_plugin(1).is_null());
         assert!(!ofx_plugin(2).is_null());
         assert!(!ofx_plugin(3).is_null());
-        assert!(ofx_plugin(4).is_null());
+        assert!(!ofx_plugin(4).is_null());
+        assert!(ofx_plugin(5).is_null());
     }
 
     #[test]
@@ -1007,5 +1206,72 @@ mod tests {
             true,
         );
         assert!((subtle.r - 0.51).abs() < 1e-6);
+    }
+
+    #[test]
+    fn kinetic_blur_smears_linear_zoom_and_spin_and_respects_identity() {
+        use bulldog_core::{BackendKind, NeverAbort, RectI};
+
+        let effect = KineticBlurEffect;
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&params, 0.0), None);
+        params.insert("amount", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&params, 0.0), Some(IdentityClip::Source));
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(33, 33).unwrap();
+        src.pixels_mut().fill(Rgba32F::BLACK);
+        // Bright 3x3 impulse centered at (24, 16) — to the right of frame center (16, 16).
+        for y in 15..=17u32 {
+            for x in 23..=25u32 {
+                src.set_pixel(x, y, Rgba32F::WHITE);
+            }
+        }
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 33, 33),
+            rod: RectD::new(0.0, 0.0, 33.0, 33.0),
+            color_space: ColorSpace::Linear,
+            premult: PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+
+        // Linear horizontal (0 deg): spreads horizontally onto x=27 while y=19 stays dark.
+        let mut lin = ParamSet::defaults_from(&effect.descriptor().params);
+        lin.insert("mode", ParamValue::Choice(0));
+        lin.insert("amount", ParamValue::Double(0.25));
+        lin.insert("angle_deg", ParamValue::Double(0.0));
+        effect
+            .render(&inputs, &mut out, &lin, &ctx, &mut pool)
+            .unwrap();
+        assert!(out.get_pixel(27, 16).unwrap().r > 0.1);
+        assert!(out.get_pixel(24, 20).unwrap().r < 1e-4);
+
+        // Zoom from center (0.5, 0.5): smears radially along X at (27, 16).
+        let mut zoom = lin.clone();
+        zoom.insert("mode", ParamValue::Choice(1));
+        zoom.insert("amount", ParamValue::Double(0.4));
+        effect
+            .render(&inputs, &mut out, &zoom, &ctx, &mut pool)
+            .unwrap();
+        assert!(out.get_pixel(27, 16).unwrap().r > 0.05);
+
+        // Spin around center (0.5, 0.5): smears tangentially along Y at (24, 19).
+        let mut spin = lin;
+        spin.insert("mode", ParamValue::Choice(2));
+        spin.insert("amount", ParamValue::Double(0.35));
+        effect
+            .render(&inputs, &mut out, &spin, &ctx, &mut pool)
+            .unwrap();
+        assert!(out.get_pixel(24, 19).unwrap().r > 0.05);
     }
 }

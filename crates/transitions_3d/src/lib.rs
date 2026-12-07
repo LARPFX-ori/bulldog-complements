@@ -11,12 +11,17 @@
     clippy::unreachable
 )]
 
-use core::f32::consts::FRAC_PI_2;
+use core::f32::consts::{FRAC_PI_2, PI};
 
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs,
+};
+
+pub mod scene;
+
+use scene::{
+    ClipSource, PinholeCamera, Quad3D, Vec3, directional_shade, render_quads, smoothstep_cubic,
 };
 
 /// OpenFX identifier for the 3D Transitions Cube Spin transition.
@@ -26,75 +31,6 @@ pub const CUBE_SPIN_ID: &str = "br.com.bulldog.complements.transitions_3d.cube_s
 /// with directional shading and smooth edge depth sorting.
 #[derive(Debug, Default)]
 pub struct CubeSpinTransition;
-
-#[derive(Clone, Copy)]
-struct Vec3 {
-    x: f32,
-    y: f32,
-    z: f32,
-}
-
-impl Vec3 {
-    const fn new(x: f32, y: f32, z: f32) -> Self {
-        Self { x, y, z }
-    }
-
-    fn dot(self, other: Self) -> f32 {
-        self.x * other.x + self.y * other.y + self.z * other.z
-    }
-
-    fn sub(self, other: Self) -> Self {
-        Self::new(self.x - other.x, self.y - other.y, self.z - other.z)
-    }
-
-    fn add_scaled(self, other: Self, s: f32) -> Self {
-        Self::new(
-            self.x + other.x * s,
-            self.y + other.y * s,
-            self.z + other.z * s,
-        )
-    }
-
-    fn rot_y(self, angle: f32) -> Self {
-        let (s, c) = angle.sin_cos();
-        Self::new(self.x * c + self.z * s, self.y, -self.x * s + self.z * c)
-    }
-
-    fn rot_x(self, angle: f32) -> Self {
-        let (s, c) = angle.sin_cos();
-        Self::new(self.x, self.y * c - self.z * s, self.y * s + self.z * c)
-    }
-}
-
-struct CubeFace {
-    center: Vec3,
-    u_axis: Vec3,
-    v_axis: Vec3,
-    normal: Vec3,
-}
-
-impl CubeFace {
-    fn intersect_ray(&self, origin: Vec3, dir: Vec3) -> Option<(f32, f32, f32)> {
-        let denom = self.normal.dot(dir);
-        // Backface cull & parallel guard
-        if denom >= -1e-5 {
-            return None;
-        }
-        let t = self.center.sub(origin).dot(self.normal) / denom;
-        if t <= 0.0 || !t.is_finite() {
-            return None;
-        }
-        let hit = origin.add_scaled(dir, t);
-        let rel = hit.sub(self.center);
-        let u = rel.dot(self.u_axis) * 0.5 + 0.5;
-        let v = rel.dot(self.v_axis) * 0.5 + 0.5;
-        if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
-            Some((t, u, v))
-        } else {
-            None
-        }
-    }
-}
 
 impl EffectPlugin for CubeSpinTransition {
     fn descriptor(&self) -> EffectDescriptor {
@@ -181,13 +117,11 @@ impl EffectPlugin for CubeSpinTransition {
         let lighting = params.get_double("lighting", 0.35, 0.0, 1.0) as f32;
 
         // Smooth ease-in-out curve for cinematic inertia
-        let eased = progress * progress * (3.0 - 2.0 * progress);
+        let eased = smoothstep_cubic(progress);
         let angle = eased * FRAC_PI_2;
 
         // Place camera along +Z looking towards origin; unit cube spans [-1, 1]^3 rotated around origin.
-        let focal = safe_div_f32(1.0, perspective, 1.8);
-        let cam_z = focal + 1.0;
-        let cam_origin = Vec3::new(0.0, 0.0, cam_z);
+        let cam = PinholeCamera::from_perspective(perspective, 1.0);
 
         let transform = |v: Vec3| -> Vec3 {
             match direction {
@@ -199,11 +133,14 @@ impl EffectPlugin for CubeSpinTransition {
         };
 
         // Face A (SourceFrom): starts on +Z face (z = +1).
-        let face_from = CubeFace {
-            center: transform(Vec3::new(0.0, 0.0, 1.0)),
+        let from_normal = transform(Vec3::new(0.0, 0.0, 1.0));
+        let face_from = Quad3D {
+            center: from_normal,
             u_axis: transform(Vec3::new(1.0, 0.0, 0.0)),
             v_axis: transform(Vec3::new(0.0, 1.0, 0.0)),
-            normal: transform(Vec3::new(0.0, 0.0, 1.0)),
+            normal: from_normal,
+            source: ClipSource::From,
+            shade: directional_shade(from_normal, lighting),
         };
 
         // Face B (SourceTo): orthogonal adjacent face rotating into view.
@@ -233,58 +170,176 @@ impl EffectPlugin for CubeSpinTransition {
                 Vec3::new(0.0, 1.0, 0.0),
             ),
         };
-        let face_to = CubeFace {
+        let to_normal = transform(b_n);
+        let face_to = Quad3D {
             center: transform(b_center),
             u_axis: transform(b_u),
             v_axis: transform(b_v),
-            normal: transform(b_n),
+            normal: to_normal,
+            source: ClipSource::To,
+            shade: directional_shade(to_normal, lighting),
         };
 
-        let light_dir = Vec3::new(0.25, 0.35, 0.90);
-        let light_len = light_dir.dot(light_dir).sqrt().max(1e-5);
-        let light_n = Vec3::new(
-            light_dir.x / light_len,
-            light_dir.y / light_len,
-            light_dir.z / light_len,
-        );
+        output.resize_clear(from_img.width(), from_img.height())?;
+        render_quads(
+            &[face_from, face_to],
+            cam,
+            from_img,
+            to_img,
+            output,
+            ctx.abort,
+        )
+    }
+}
 
-        let shade_from =
-            1.0 - lighting * (1.0 - safe_clamp_f32(face_from.normal.dot(light_n), 0.15, 1.0));
-        let shade_to =
-            1.0 - lighting * (1.0 - safe_clamp_f32(face_to.normal.dot(light_n), 0.15, 1.0));
+/// OpenFX identifier for the 3D Transitions Panel Flip transition.
+pub const PANEL_FLIP_ID: &str = "br.com.bulldog.complements.transitions_3d.panel_flip";
 
-        let width = output.width();
-        let height = output.height();
-        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
-        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+const FLIP_AXES: [&str; 3] = ["Vertical", "Horizontal", "Diagonal"];
 
-        render_rows_parallel(output, ctx.abort, |y, out_row| {
-            let sy = ((y as f32 + 0.5) * inv_h) * 2.0 - 1.0;
-            for (x, out_px) in out_row.iter_mut().enumerate() {
-                let sx = ((x as f32 + 0.5) * inv_w) * 2.0 - 1.0;
-                let ray_dir = Vec3::new(sx, sy, -focal);
+/// Single double-sided 3D panel flipping 180 degrees from `SourceFrom` to `SourceTo`.
+#[derive(Debug, Default)]
+pub struct PanelFlipTransition;
 
-                let hit_a = face_from.intersect_ray(cam_origin, ray_dir);
-                let hit_b = face_to.intersect_ray(cam_origin, ray_dir);
+impl EffectPlugin for PanelFlipTransition {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: PANEL_FLIP_ID.to_owned(),
+            label: "Bulldog Panel Flip".to_owned(),
+            grouping: "Bulldog 3D Transitions".to_owned(),
+            description: "Rotates a double-sided 3D panel 180 degrees around a camera-relative vertical, horizontal, or diagonal axis with depth pull-back and shading.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Transition,
+            params: vec![
+                ParamDescriptor::double(
+                    "Transition",
+                    "Transition",
+                    "Normalized transition progress from outgoing (0.0) to incoming (1.0) clip",
+                    0.0,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::choice(
+                    "axis",
+                    "Axis",
+                    "Camera-relative axis around which the panel flips",
+                    0,
+                    &FLIP_AXES,
+                ),
+                ParamDescriptor::boolean(
+                    "reverse",
+                    "Reverse Direction",
+                    "Invert the sense of the 180-degree rotation",
+                    false,
+                ),
+                ParamDescriptor::double(
+                    "pull_back",
+                    "Depth Pull-Back",
+                    "Distance the panel retreats mid-flip so corners remain framed",
+                    0.35,
+                    0.0,
+                    1.5,
+                ),
+                ParamDescriptor::double(
+                    "perspective",
+                    "Perspective",
+                    "Camera perspective depth factor",
+                    0.55,
+                    0.1,
+                    1.5,
+                ),
+                ParamDescriptor::double(
+                    "lighting",
+                    "Lighting",
+                    "Directional shading strength on the tilted panel",
+                    0.35,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
 
-                *out_px = match (hit_a, hit_b) {
-                    (Some((ta, ua, va)), Some((tb, ub, vb))) => {
-                        if ta <= tb {
-                            from_img.sample_bilinear(ua, va, true).scale_rgb(shade_from)
-                        } else {
-                            to_img.sample_bilinear(ub, vb, true).scale_rgb(shade_to)
-                        }
-                    }
-                    (Some((_, ua, va)), None) => {
-                        from_img.sample_bilinear(ua, va, true).scale_rgb(shade_from)
-                    }
-                    (None, Some((_, ub, vb))) => {
-                        to_img.sample_bilinear(ub, vb, true).scale_rgb(shade_to)
-                    }
-                    (None, None) => Rgba32F::TRANSPARENT,
-                };
-            }
-        })
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let p = params.get_double("Transition", 0.0, 0.0, 1.0);
+        if p <= 1e-6 {
+            Some(IdentityClip::SourceFrom)
+        } else if p >= 1.0 - 1e-6 {
+            Some(IdentityClip::SourceTo)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(from_img) = inputs.source_from else {
+            return Err(CoreError::MissingInputClip("SourceFrom"));
+        };
+        let Some(to_img) = inputs.source_to else {
+            return Err(CoreError::MissingInputClip("SourceTo"));
+        };
+
+        let progress = params.get_double("Transition", 0.0, 0.0, 1.0) as f32;
+        if progress <= 1e-6 {
+            return output.copy_from(from_img);
+        }
+        if progress >= 1.0 - 1e-6 {
+            return output.copy_from(to_img);
+        }
+
+        let axis_idx = params.get_choice("axis", 0, FLIP_AXES.len());
+        let reverse = params.get_bool("reverse", false);
+        let pull_back = params.get_double("pull_back", 0.35, 0.0, 1.5) as f32;
+        let perspective = params.get_double("perspective", 0.55, 0.1, 1.5) as f32;
+        let lighting = params.get_double("lighting", 0.35, 0.0, 1.0) as f32;
+
+        let rot_axis = match axis_idx {
+            1 => Vec3::new(1.0, 0.0, 0.0),
+            2 => Vec3::new(1.0, 1.0, 0.0).normalized(),
+            _ => Vec3::new(0.0, 1.0, 0.0),
+        };
+        let sign = if reverse { -1.0 } else { 1.0 };
+        let eased = smoothstep_cubic(progress);
+        let front_angle = eased * PI * sign;
+        // Back face lands right-side up and unmirrored when `eased == 1.0`.
+        let back_angle = (eased - 1.0) * PI * sign;
+        let center = Vec3::new(0.0, 0.0, -pull_back * (eased * PI).sin());
+        let cam = PinholeCamera::from_perspective(perspective, 0.0);
+
+        let ex = Vec3::new(1.0, 0.0, 0.0);
+        let ey = Vec3::new(0.0, 1.0, 0.0);
+        let ez = Vec3::new(0.0, 0.0, 1.0);
+
+        let front_n = ez.rot_axis(rot_axis, front_angle);
+        let front = Quad3D {
+            center,
+            u_axis: ex.rot_axis(rot_axis, front_angle),
+            v_axis: ey.rot_axis(rot_axis, front_angle),
+            normal: front_n,
+            source: ClipSource::From,
+            shade: directional_shade(front_n, lighting),
+        };
+
+        let back_n = ez.rot_axis(rot_axis, back_angle);
+        let back = Quad3D {
+            center,
+            u_axis: ex.rot_axis(rot_axis, back_angle),
+            v_axis: ey.rot_axis(rot_axis, back_angle),
+            normal: back_n,
+            source: ClipSource::To,
+            shade: directional_shade(back_n, lighting),
+        };
+
+        output.resize_clear(from_img.width(), from_img.height())?;
+        render_quads(&[front, back], cam, from_img, to_img, output, ctx.abort)
     }
 }
 
@@ -300,16 +355,25 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
 /// Instantiates every plugin in the 3D Transitions suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
-    vec![Box::new(CubeSpinTransition)]
+    vec![Box::new(CubeSpinTransition), Box::new(PanelFlipTransition)]
 }
 
-bulldog_ofx::register_ofx_suite!((
-    TRANSITIONS_3D_CUBE_SPIN,
-    c"br.com.bulldog.complements.transitions_3d.cube_spin",
-    1,
-    0,
-    || Box::new(CubeSpinTransition)
-),);
+bulldog_ofx::register_ofx_suite!(
+    (
+        TRANSITIONS_3D_CUBE_SPIN,
+        c"br.com.bulldog.complements.transitions_3d.cube_spin",
+        1,
+        0,
+        || Box::new(CubeSpinTransition)
+    ),
+    (
+        TRANSITIONS_3D_PANEL_FLIP,
+        c"br.com.bulldog.complements.transitions_3d.panel_flip",
+        1,
+        0,
+        || Box::new(PanelFlipTransition)
+    ),
+);
 
 #[cfg(test)]
 #[allow(unsafe_code)]
@@ -405,5 +469,98 @@ mod tests {
         let right_px = ((16 * w + 24) * 4) as usize;
         assert!(r_mid.output_bytes[left_px] > r_mid.output_bytes[left_px + 2]);
         assert!(r_mid.output_bytes[right_px + 2] > r_mid.output_bytes[right_px]);
+    }
+
+    #[test]
+    fn panel_flip_switches_faces_lands_unmirrored_and_survives_edge_on() {
+        use bulldog_core::{BackendKind, NeverAbort, RectD, RectI, Rgba32F};
+
+        let (w, h) = (24u32, 24u32);
+        let mut pool = BufferPool::new();
+        let mut from = pool.acquire(w, h).unwrap();
+        let mut to = pool.acquire(w, h).unwrap();
+        from.pixels_mut().fill(Rgba32F::new(1.0, 0.1, 0.1, 1.0));
+        for y in 0..h {
+            for x in 0..w {
+                // Asymmetric gradient: R increases right, G increases up.
+                to.set_pixel(
+                    x,
+                    y,
+                    Rgba32F::new(
+                        (x as f32 + 0.5) / w as f32,
+                        (y as f32 + 0.5) / h as f32,
+                        0.9,
+                        1.0,
+                    ),
+                );
+            }
+        }
+
+        let mut render = |progress: f64, axis: usize| {
+            let mut params = ParamSet::defaults_from(&PanelFlipTransition.descriptor().params);
+            params.insert("Transition", ParamValue::Double(progress));
+            params.insert("axis", ParamValue::Choice(axis));
+            params.insert("lighting", ParamValue::Double(0.0));
+            let ctx = RenderContext {
+                frame_time: progress * 30.0,
+                render_scale: [1.0, 1.0],
+                bounds: RectI::new(0, 0, w as i32, h as i32),
+                rod: RectD::new(0.0, 0.0, f64::from(w), f64::from(h)),
+                color_space: bulldog_core::ColorSpace::Linear,
+                premult: PreMultiplication::UnPreMultiplied,
+                backend: BackendKind::Cpu,
+                abort: &NeverAbort,
+            };
+            let inputs = RenderInputs {
+                source: None,
+                source_from: Some(&from),
+                source_to: Some(&to),
+            };
+            let mut out = pool.acquire(1, 1).unwrap();
+            PanelFlipTransition
+                .render(&inputs, &mut out, &params, &ctx, &mut pool)
+                .unwrap();
+            out
+        };
+
+        // Identity endpoints.
+        let mut id_params = ParamSet::defaults_from(&PanelFlipTransition.descriptor().params);
+        assert_eq!(
+            PanelFlipTransition.is_identity(&id_params, 0.0),
+            Some(IdentityClip::SourceFrom)
+        );
+        id_params.insert("Transition", ParamValue::Double(1.0));
+        assert_eq!(
+            PanelFlipTransition.is_identity(&id_params, 0.0),
+            Some(IdentityClip::SourceTo)
+        );
+
+        // First half shows From (red), second half shows To (blue), edge-on (0.5) is finite & transparent.
+        let early = render(0.25, 0);
+        let center_early = early.get_pixel(w / 2, h / 2).unwrap();
+        assert!(center_early.r > 0.8 && center_early.b < 0.2);
+
+        let edge_on = render(0.5, 0);
+        assert!(
+            edge_on
+                .pixels()
+                .iter()
+                .all(|p| p.r.is_finite() && p.a.is_finite())
+        );
+        assert_eq!(
+            edge_on.get_pixel(w / 2, h / 2).unwrap(),
+            Rgba32F::TRANSPARENT
+        );
+
+        // Near completion (0.995), every axis lands right-side up and unmirrored.
+        for axis in 0..FLIP_AXES.len() {
+            let late = render(0.995, axis);
+            let left = late.get_pixel(3, h / 2).unwrap();
+            let right = late.get_pixel(w - 4, h / 2).unwrap();
+            let bottom = late.get_pixel(w / 2, 3).unwrap();
+            let top = late.get_pixel(w / 2, h - 4).unwrap();
+            assert!(right.r > left.r + 0.4, "axis {axis} mirrored X");
+            assert!(top.g > bottom.g + 0.4, "axis {axis} flipped Y");
+        }
     }
 }

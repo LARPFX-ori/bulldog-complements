@@ -478,6 +478,108 @@ impl EffectPlugin for ToneTintEffect {
     }
 }
 
+/// OpenFX identifier for the Dulcia Nitentia Silver Retain effect.
+pub const SILVER_RETAIN_ID: &str = "br.com.bulldog.complements.dulcia_nitentia.silver_retain";
+
+/// Overlays a black-and-white copy of one perceptual channel value onto itself.
+#[inline]
+fn overlay(base: f32, blend: f32) -> f32 {
+    if base < 0.5 {
+        2.0 * base * blend
+    } else {
+        1.0 - 2.0 * (1.0 - base) * (1.0 - blend)
+    }
+}
+
+/// Silver-retention look: overlay of the image's own luma, giving higher contrast and lower
+/// saturation, as when the bleach step of film processing is skipped.
+#[inline]
+#[must_use]
+pub fn silver_retain(px: Rgba32F, amount: f32) -> Rgba32F {
+    let p = px.sanitized();
+    if p.a <= 1e-6 {
+        return Rgba32F::TRANSPARENT;
+    }
+    let clipped = Rgba32F::new(p.r.min(1.0), p.g.min(1.0), p.b.min(1.0), p.a);
+    let enc = clipped.from_linear(ColorSpace::Srgb);
+    let luma = safe_clamp_f32(enc.luma_rec709(), 0.0, 1.0);
+    let mixed = enc.lerp(
+        Rgba32F::new(
+            overlay(enc.r, luma),
+            overlay(enc.g, luma),
+            overlay(enc.b, luma),
+            p.a,
+        ),
+        amount,
+    );
+    let lin = mixed.to_linear(ColorSpace::Srgb);
+    // HDR energy above 1.0 is passed through untouched.
+    Rgba32F::new(
+        lin.r + (p.r - clipped.r),
+        lin.g + (p.g - clipped.g),
+        lin.b + (p.b - clipped.b),
+        p.a,
+    )
+}
+
+/// Film-process look that keeps the silver in the image: punchier contrast, muted color.
+#[derive(Debug, Default)]
+pub struct SilverRetainEffect;
+
+impl EffectPlugin for SilverRetainEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: SILVER_RETAIN_ID.to_owned(),
+            label: "Bulldog Silver Retain".to_owned(),
+            grouping: "Bulldog Dulcia Nitentia".to_owned(),
+            description: "Skipped-bleach film look: overlays the image's own black-and-white copy for stronger contrast and muted color.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![ParamDescriptor::double(
+                "amount",
+                "Amount",
+                "Strength of the silver-retention look",
+                0.7,
+                0.0,
+                1.0,
+            )],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("amount", 0.7, 0.0, 1.0) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let amount = params.get_double("amount", 0.7, 0.0, 1.0) as f32;
+        let width = src.width();
+        output.resize_clear(width, src.height())?;
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            if let Some(s_row) = src_pixels.get(start..start + w_usize) {
+                for (s, o) in s_row.iter().zip(out_row.iter_mut()) {
+                    *o = silver_retain(*s, amount);
+                }
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Dulcia Nitentia suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -494,6 +596,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(OpticalVignetteEffect),
         Box::new(CdlGradeEffect),
         Box::new(ToneTintEffect),
+        Box::new(SilverRetainEffect),
     ]
 }
 
@@ -518,6 +621,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(ToneTintEffect)
+    ),
+    (
+        DULCIA_SILVER_RETAIN,
+        c"br.com.bulldog.complements.dulcia_nitentia.silver_retain",
+        1,
+        0,
+        || Box::new(SilverRetainEffect)
     ),
 );
 
@@ -753,6 +863,59 @@ mod tests {
             Rgba32F::TRANSPARENT
         );
         let nan = full.apply(Rgba32F::new(f32::NAN, f32::INFINITY, -3.0, 1.0));
+        for c in [nan.r, nan.g, nan.b, nan.a] {
+            assert!(c.is_finite(), "{nan:?}");
+        }
+    }
+
+    fn saturation(p: Rgba32F) -> f32 {
+        let hi = p.r.max(p.g).max(p.b);
+        let lo = p.r.min(p.g).min(p.b);
+        (hi - lo) / hi.max(1e-6)
+    }
+
+    #[test]
+    fn silver_retain_raises_contrast_and_mutes_color() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+        let dark = Rgba32F::new(0.05, 0.05, 0.05, 1.0);
+        let bright = Rgba32F::new(0.7, 0.7, 0.7, 1.0);
+        let (od, ob) = (silver_retain(dark, 1.0), silver_retain(bright, 1.0));
+        assert!(od.r < dark.r && ob.r > bright.r, "{od:?} {ob:?}");
+        // Neutral greys stay neutral.
+        assert!((ob.r - ob.g).abs() < 1e-6 && (ob.g - ob.b).abs() < 1e-6);
+
+        let warm = Rgba32F::new(0.6, 0.3, 0.1, 1.0);
+        assert!(saturation(silver_retain(warm, 1.0)) < saturation(warm));
+        // HDR excess survives.
+        let hdr = silver_retain(Rgba32F::new(3.0, 0.5, 0.5, 1.0), 1.0);
+        assert!(hdr.r > 2.9);
+    }
+
+    #[test]
+    fn silver_retain_identity_and_hostile_pixels() {
+        let mut params = ParamSet::defaults_from(&SilverRetainEffect.descriptor().params);
+        assert_eq!(SilverRetainEffect.is_identity(&params, 0.0), None);
+        params.insert("amount", ParamValue::Double(0.0));
+        assert_eq!(
+            SilverRetainEffect.is_identity(&params, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let px = Rgba32F::new(0.4, 0.2, 0.6, 0.25);
+        let zero = silver_retain(px, 0.0);
+        for (a, b) in [
+            (zero.r, px.r),
+            (zero.g, px.g),
+            (zero.b, px.b),
+            (zero.a, px.a),
+        ] {
+            assert!((a - b).abs() < 1e-4, "{zero:?}");
+        }
+        assert_eq!(
+            silver_retain(Rgba32F::new(1.0, 1.0, 1.0, 0.0), 1.0),
+            Rgba32F::TRANSPARENT
+        );
+        let nan = silver_retain(Rgba32F::new(f32::NAN, f32::INFINITY, -2.0, 1.0), 1.0);
         for c in [nan.r, nan.g, nan.b, nan.a] {
             assert!(c.is_finite(), "{nan:?}");
         }

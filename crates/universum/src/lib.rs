@@ -1226,6 +1226,336 @@ impl EffectPlugin for WhipShiftTransition {
     }
 }
 
+/// OpenFX identifier for the Universum Fractal Field procedural noise generator.
+pub const FRACTAL_FIELD_ID: &str = "br.com.bulldog.complements.universum.fractal_field";
+
+const MAX_FRACTAL_OCTAVES: u32 = 6;
+const FRACTAL_MODES: [&str; 3] = ["Smooth Cloud", "Ridged Silk", "Domain Warp"];
+const FRACTAL_BLEND_MODES: [&str; 4] = ["Replace", "Screen", "Overlay", "Multiply"];
+const DEFAULT_FRACTAL_COLOR_A: [f64; 4] = [0.03, 0.06, 0.16, 1.0];
+const DEFAULT_FRACTAL_COLOR_B: [f64; 4] = [0.25, 0.72, 0.96, 1.0];
+
+#[inline]
+fn lattice_val_3d(ix: i32, iy: i32, iz: i32, seed: u64) -> f32 {
+    let h = hash_u64(
+        (ix as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (iy as i64 as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+            ^ (iz as i64 as u64).wrapping_mul(0x94D0_49BB_1331_11EB)
+            ^ seed,
+    );
+    ((h >> 40) as f32) * (1.0 / 16_777_215.0)
+}
+
+#[inline]
+fn quintic_fade(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+#[inline]
+fn noise_3d(x: f32, y: f32, z: f32, seed: u64) -> f32 {
+    let fx = x.floor();
+    let fy = y.floor();
+    let fz = z.floor();
+    let ix = fx as i32;
+    let iy = fy as i32;
+    let iz = fz as i32;
+    let ux = quintic_fade(x - fx);
+    let uy = quintic_fade(y - fy);
+    let uz = quintic_fade(z - fz);
+
+    let c000 = lattice_val_3d(ix, iy, iz, seed);
+    let c100 = lattice_val_3d(ix.wrapping_add(1), iy, iz, seed);
+    let c010 = lattice_val_3d(ix, iy.wrapping_add(1), iz, seed);
+    let c110 = lattice_val_3d(ix.wrapping_add(1), iy.wrapping_add(1), iz, seed);
+    let c001 = lattice_val_3d(ix, iy, iz.wrapping_add(1), seed);
+    let c101 = lattice_val_3d(ix.wrapping_add(1), iy, iz.wrapping_add(1), seed);
+    let c011 = lattice_val_3d(ix, iy.wrapping_add(1), iz.wrapping_add(1), seed);
+    let c111 = lattice_val_3d(
+        ix.wrapping_add(1),
+        iy.wrapping_add(1),
+        iz.wrapping_add(1),
+        seed,
+    );
+
+    let x00 = c000 + (c100 - c000) * ux;
+    let x10 = c010 + (c110 - c010) * ux;
+    let x01 = c001 + (c101 - c001) * ux;
+    let x11 = c011 + (c111 - c011) * ux;
+    let y0 = x00 + (x10 - x00) * uy;
+    let y1 = x01 + (x11 - x01) * uy;
+    y0 + (y1 - y0) * uz
+}
+
+#[inline]
+fn fbm_3d(mut x: f32, mut y: f32, mut z: f32, octaves: u32, ridged: bool, seed: u64) -> f32 {
+    let mut sum = 0.0_f32;
+    let mut amp = 0.5_f32;
+    let mut norm = 0.0_f32;
+    let octs = octaves.clamp(1, MAX_FRACTAL_OCTAVES);
+    for oct in 0..octs {
+        let n = noise_3d(x, y, z, seed.wrapping_add(u64::from(oct) * 0x517C_C1B7));
+        let v = if ridged {
+            let r = 1.0 - (2.0 * n - 1.0).abs();
+            r * r
+        } else {
+            n
+        };
+        sum += v * amp;
+        norm += amp;
+        // Orthonormal rotation + lacunarity 2.02 eliminates axis-aligned grid artifacts.
+        let nx = (0.8 * x - 0.6 * y) * 2.02 + 13.7;
+        let ny = (0.6 * x + 0.8 * y) * 2.02 + 7.3;
+        x = nx;
+        y = ny;
+        z = z * 1.45 + 3.1;
+        amp *= 0.5;
+    }
+    safe_div_f32(sum, norm, 0.5)
+}
+
+#[inline]
+fn blend_channel(base: f32, layer: f32, mode: usize) -> f32 {
+    match mode {
+        1 => {
+            let sa = safe_clamp_f32(base, 0.0, 1.0);
+            let sb = safe_clamp_f32(layer, 0.0, 1.0);
+            let hdr = (base - 1.0).max(0.0) + (layer - 1.0).max(0.0);
+            1.0 - (1.0 - sa) * (1.0 - sb) + hdr
+        }
+        2 => {
+            let sa = safe_clamp_f32(base, 0.0, 1.0);
+            let sb = safe_clamp_f32(layer, 0.0, 1.0);
+            let hdr = (base - 1.0).max(0.0);
+            let blended = if sa < 0.5 {
+                2.0 * sa * sb
+            } else {
+                1.0 - 2.0 * (1.0 - sa) * (1.0 - sb)
+            };
+            blended + hdr
+        }
+        _ => base * layer.max(0.0),
+    }
+}
+
+/// Deterministic procedural multi-octave 3D-evolved fractal noise backdrop and texture overlay.
+#[derive(Debug, Default)]
+pub struct FractalFieldEffect;
+
+impl EffectPlugin for FractalFieldEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: FRACTAL_FIELD_ID.to_owned(),
+            label: "Bulldog Fractal Field".to_owned(),
+            grouping: "Bulldog Universum".to_owned(),
+            description: "Deterministic procedural fractal noise generator and overlay with Smooth Cloud, Ridged Silk, and Domain Warp modes.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::choice(
+                    "mode",
+                    "Pattern",
+                    "Procedural fractal synthesis algorithm (Smooth Cloud, Ridged Silk, or Domain Warp)",
+                    0,
+                    &FRACTAL_MODES,
+                ),
+                ParamDescriptor::double(
+                    "scale",
+                    "Scale",
+                    "Spatial pattern frequency normalized to the shorter frame dimension",
+                    4.0,
+                    0.5,
+                    24.0,
+                ),
+                ParamDescriptor::int(
+                    "octaves",
+                    "Octaves",
+                    "Number of fractal detail octaves",
+                    5,
+                    1,
+                    MAX_FRACTAL_OCTAVES as i32,
+                ),
+                ParamDescriptor::double(
+                    "contrast",
+                    "Contrast",
+                    "Contrast shaping around mid-density",
+                    1.2,
+                    0.2,
+                    4.0,
+                ),
+                ParamDescriptor::double(
+                    "speed",
+                    "Evolution Speed",
+                    "Deterministic temporal evolution rate across frames",
+                    0.35,
+                    0.0,
+                    5.0,
+                ),
+                ParamDescriptor::rgba(
+                    "color_a",
+                    "Shadow Color",
+                    "Linear color at low field density",
+                    DEFAULT_FRACTAL_COLOR_A,
+                ),
+                ParamDescriptor::rgba(
+                    "color_b",
+                    "Highlight Color",
+                    "Linear color at high field density",
+                    DEFAULT_FRACTAL_COLOR_B,
+                ),
+                ParamDescriptor::choice(
+                    "blend_mode",
+                    "Blend Mode",
+                    "How the generated fractal field combines with the source clip",
+                    0,
+                    &FRACTAL_BLEND_MODES,
+                ),
+                ParamDescriptor::double(
+                    "opacity",
+                    "Opacity",
+                    "Master blend strength (0.0 = bypass)",
+                    1.0,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::int(
+                    "seed",
+                    "Seed",
+                    "Deterministic lattice seed",
+                    11,
+                    0,
+                    10_000,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("opacity", 1.0, 0.0, 1.0) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let mode = params.get_choice("mode", 0, FRACTAL_MODES.len());
+        let scale = params.get_double("scale", 4.0, 0.5, 24.0) as f32;
+        let octaves = params.get_int("octaves", 5, 1, MAX_FRACTAL_OCTAVES as i32) as u32;
+        let contrast = params.get_double("contrast", 1.2, 0.2, 4.0) as f32;
+        let speed = params.get_double("speed", 0.35, 0.0, 5.0);
+        let [ar, ag, ab, _] = params.get_rgba("color_a", DEFAULT_FRACTAL_COLOR_A);
+        let [br, bg, bb, _] = params.get_rgba("color_b", DEFAULT_FRACTAL_COLOR_B);
+        let blend_mode = params.get_choice("blend_mode", 0, FRACTAL_BLEND_MODES.len());
+        let opacity = params.get_double("opacity", 1.0, 0.0, 1.0) as f32;
+        let seed = params.get_int("seed", 11, 0, 10_000) as u64;
+
+        if opacity <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let w_f = width as f32;
+        let h_f = height as f32;
+        let min_dim = w_f.min(h_f).max(1.0);
+        let inv_w = safe_div_f32(1.0, w_f, 1.0);
+        let inv_h = safe_div_f32(1.0, h_f, 1.0);
+        let aspect_x = safe_div_f32(w_f, min_dim, 1.0);
+        let aspect_y = safe_div_f32(h_f, min_dim, 1.0);
+        let z_time = (sanitize_f64(ctx.frame_time, 0.0).clamp(-1e6, 1e6) * speed * 0.04) as f32;
+        let ca = (ar.max(0.0), ag.max(0.0), ab.max(0.0));
+        let cb = (br.max(0.0), bg.max(0.0), bb.max(0.0));
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            let py = (v - 0.5) * scale * aspect_y;
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let u = (x as f32 + 0.5) * inv_w;
+                let px = (u - 0.5) * scale * aspect_x;
+
+                let raw = match mode {
+                    1 => fbm_3d(px, py, z_time, octaves, true, seed),
+                    2 => {
+                        let warp_octs = octaves.min(3);
+                        let wx = fbm_3d(px, py, z_time, warp_octs, false, seed ^ 0xA1B2_C3D4);
+                        let wy = fbm_3d(
+                            px + 5.2,
+                            py + 1.3,
+                            z_time + 2.7,
+                            warp_octs,
+                            false,
+                            seed ^ 0xD4C3_B2A1,
+                        );
+                        fbm_3d(
+                            px + (wx - 0.5) * 2.4,
+                            py + (wy - 0.5) * 2.4,
+                            z_time,
+                            octaves,
+                            false,
+                            seed,
+                        )
+                    }
+                    _ => fbm_3d(px, py, z_time, octaves, false, seed),
+                };
+
+                let shaped = safe_clamp_f32((raw - 0.5) * contrast + 0.5, 0.0, 1.0);
+                let t = shaped * shaped * (3.0 - 2.0 * shaped);
+                let fr = ca.0 + (cb.0 - ca.0) * t;
+                let fg = ca.1 + (cb.1 - ca.1) * t;
+                let fb = ca.2 + (cb.2 - ca.2) * t;
+
+                let clean = s.sanitized();
+                if blend_mode == 0 {
+                    if opacity >= 1.0 - 1e-6 {
+                        *o = Rgba32F::new(fr, fg, fb, 1.0);
+                    } else {
+                        let out_a = safe_clamp_f32(opacity + clean.a * (1.0 - opacity), 0.0, 1.0);
+                        let pre_r = fr * opacity + clean.r.max(0.0) * clean.a * (1.0 - opacity);
+                        let pre_g = fg * opacity + clean.g.max(0.0) * clean.a * (1.0 - opacity);
+                        let pre_b = fb * opacity + clean.b.max(0.0) * clean.a * (1.0 - opacity);
+                        let inv_a = safe_div_f32(1.0, out_a, 0.0);
+                        *o = Rgba32F::new(
+                            sanitize_f32(pre_r * inv_a, 0.0).max(0.0),
+                            sanitize_f32(pre_g * inv_a, 0.0).max(0.0),
+                            sanitize_f32(pre_b * inv_a, 0.0).max(0.0),
+                            out_a,
+                        );
+                    }
+                } else if clean.a <= 1e-6 {
+                    *o = Rgba32F::TRANSPARENT;
+                } else {
+                    let br_c = blend_channel(clean.r.max(0.0), fr, blend_mode);
+                    let bg_c = blend_channel(clean.g.max(0.0), fg, blend_mode);
+                    let bb_c = blend_channel(clean.b.max(0.0), fb, blend_mode);
+                    let blended = Rgba32F::new(
+                        sanitize_f32(br_c, 0.0).max(0.0),
+                        sanitize_f32(bg_c, 0.0).max(0.0),
+                        sanitize_f32(bb_c, 0.0).max(0.0),
+                        clean.a,
+                    );
+                    *o = clean.lerp(blended, opacity);
+                }
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Universum suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -1245,6 +1575,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(FrameTremorEffect),
         Box::new(InkContourEffect),
         Box::new(WhipShiftTransition),
+        Box::new(FractalFieldEffect),
     ]
 }
 
@@ -1290,6 +1621,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(WhipShiftTransition)
+    ),
+    (
+        UNIVERSUM_FRACTAL_FIELD,
+        c"br.com.bulldog.complements.universum.fractal_field",
+        1,
+        0,
+        || Box::new(FractalFieldEffect)
     ),
 );
 
@@ -1776,6 +2114,71 @@ mod tests {
                 let mid = out.get_pixel(w / 2, h / 2).unwrap();
                 assert!(mid.r > 0.3 && mid.b > 0.3, "mode {mode} mid={mid:?}");
             }
+        }
+    }
+
+    #[test]
+    fn fractal_field_is_deterministic_across_modes_evolves_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = FractalFieldEffect;
+        let mut id_p = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_p, 0.0), None);
+        id_p.insert("opacity", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&id_p, 0.0), Some(IdentityClip::Source));
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(24, 16).unwrap();
+        src.pixels_mut().fill(Rgba32F::new(0.2, 0.2, 0.2, 1.0));
+        let mk_ctx = |t: f64| RenderContext {
+            frame_time: t,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 24, 16),
+            rod: RectD::new(0.0, 0.0, 24.0, 16.0),
+            color_space: ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut a = pool.acquire(1, 1).unwrap();
+        let mut b = pool.acquire(1, 1).unwrap();
+        let mut later = pool.acquire(1, 1).unwrap();
+
+        for mode in 0..FRACTAL_MODES.len() {
+            let mut p = ParamSet::defaults_from(&effect.descriptor().params);
+            p.insert("mode", ParamValue::Choice(mode));
+            p.insert("speed", ParamValue::Double(1.0));
+            effect
+                .render(&inputs, &mut a, &p, &mk_ctx(12.0), &mut pool)
+                .unwrap();
+            effect
+                .render(&inputs, &mut later, &p, &mk_ctx(48.0), &mut pool)
+                .unwrap();
+            effect
+                .render(&inputs, &mut b, &p, &mk_ctx(12.0), &mut pool)
+                .unwrap();
+
+            assert_eq!(a, b, "mode {mode} must be random-access deterministic");
+            assert_ne!(a, later, "mode {mode} must evolve smoothly across frames");
+            let min_b = a
+                .pixels()
+                .iter()
+                .map(|px| px.b)
+                .fold(f32::INFINITY, f32::min);
+            let max_b = a
+                .pixels()
+                .iter()
+                .map(|px| px.b)
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                max_b - min_b > 0.15,
+                "mode {mode} should produce spatial variation: min={min_b} max={max_b}"
+            );
         }
     }
 }

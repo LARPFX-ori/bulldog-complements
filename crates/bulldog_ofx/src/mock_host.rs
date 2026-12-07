@@ -52,6 +52,7 @@ struct MockClipImage {
     base_offset: usize,
     format: PixelFormat,
     premult: PreMultiplication,
+    origin: [i32; 2],
     props: Box<MockPropertySet>,
 }
 
@@ -78,6 +79,8 @@ pub struct MockImageSpec {
     pub base_offset: usize,
     pub format: PixelFormat,
     pub premult: PreMultiplication,
+    /// Bottom-left corner in canonical pixels (`kOfxImagePropBounds` x1, y1).
+    pub origin: [i32; 2],
 }
 
 impl MockImageSpec {
@@ -99,6 +102,7 @@ impl MockImageSpec {
             base_offset: 0,
             format,
             premult,
+            origin: [0, 0],
         }
     }
 }
@@ -235,6 +239,7 @@ pub unsafe fn run_mock_lifecycle(
             base_offset: spec.base_offset,
             format: spec.format,
             premult: spec.premult,
+            origin: spec.origin,
             props: img_props,
         });
     }
@@ -805,12 +810,16 @@ unsafe extern "C" fn mock_ie_clip_get_image(
         data_ptr,
     );
     let bounds_key = K_OFX_IMAGE_PROP_BOUNDS.to_str().unwrap_or("").to_owned();
-    img.props.ints.insert((bounds_key.clone(), 0), 0);
-    img.props.ints.insert((bounds_key.clone(), 1), 0);
+    let [x1, y1] = img.origin;
+    img.props.ints.insert((bounds_key.clone(), 0), x1);
+    img.props.ints.insert((bounds_key.clone(), 1), y1);
+    img.props.ints.insert(
+        (bounds_key.clone(), 2),
+        x1.saturating_add(img.width as c_int),
+    );
     img.props
         .ints
-        .insert((bounds_key.clone(), 2), img.width as c_int);
-    img.props.ints.insert((bounds_key, 3), img.height as c_int);
+        .insert((bounds_key, 3), y1.saturating_add(img.height as c_int));
     img.props.ints.insert(
         (
             K_OFX_IMAGE_PROP_ROW_BYTES.to_str().unwrap_or("").to_owned(),

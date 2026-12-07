@@ -7,8 +7,8 @@ use crate::backend::BackendKind;
 use crate::color::{ColorSpace, PreMultiplication, Rgba32F};
 use crate::error::{CoreError, CoreResult};
 use crate::image::{
-    BufferPool, HostImageMut, HostImageRef, LinearFrame, copy_host_bypass, decode_host_to_linear,
-    encode_linear_to_host,
+    BufferPool, HostImageMut, HostImageRef, LinearFrame, copy_host_bypass,
+    decode_host_to_linear_at, encode_linear_to_host,
 };
 use crate::math::{RectD, RectI};
 use crate::param::ParamSet;
@@ -113,27 +113,55 @@ pub fn render_effect_safe(
 
     let width = output.width();
     let height = output.height();
+    // Inputs are decoded into the output's window so effects always see matching sizes,
+    // even when the host hands out a larger image for an expanded region of definition.
+    let window = [width, height];
+    let origin = output.origin();
 
     let mut src_frame = match inputs.source {
         Some(host_src) => {
-            let mut buf = pool.acquire(host_src.width(), host_src.height())?;
-            decode_host_to_linear(&host_src, &mut buf, color_space, premult, abort)?;
+            let mut buf = pool.acquire(width, height)?;
+            decode_host_to_linear_at(
+                &host_src,
+                &mut buf,
+                window,
+                origin,
+                color_space,
+                premult,
+                abort,
+            )?;
             Some(buf)
         }
         None => None,
     };
     let mut from_frame = match inputs.source_from {
         Some(host_from) => {
-            let mut buf = pool.acquire(host_from.width(), host_from.height())?;
-            decode_host_to_linear(&host_from, &mut buf, color_space, premult, abort)?;
+            let mut buf = pool.acquire(width, height)?;
+            decode_host_to_linear_at(
+                &host_from,
+                &mut buf,
+                window,
+                origin,
+                color_space,
+                premult,
+                abort,
+            )?;
             Some(buf)
         }
         None => None,
     };
     let mut to_frame = match inputs.source_to {
         Some(host_to) => {
-            let mut buf = pool.acquire(host_to.width(), host_to.height())?;
-            decode_host_to_linear(&host_to, &mut buf, color_space, premult, abort)?;
+            let mut buf = pool.acquire(width, height)?;
+            decode_host_to_linear_at(
+                &host_to,
+                &mut buf,
+                window,
+                origin,
+                color_space,
+                premult,
+                abort,
+            )?;
             Some(buf)
         }
         None => None,

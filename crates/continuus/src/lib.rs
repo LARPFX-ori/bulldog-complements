@@ -279,4 +279,61 @@ mod tests {
         assert_eq!(id_report.is_identity_clip.as_deref(), Some("Source"));
         assert_eq!(id_report.output_bytes, src);
     }
+
+    #[test]
+    fn soft_blur_renders_into_larger_expanded_output_window() {
+        // Hosts such as Natron hand out an output image covering the expanded RoD,
+        // larger than (and offset from) the source image.
+        let (w, h, pad) = (32u32, 32u32, 8i32);
+        let (ow, oh) = (w + 2 * pad as u32, h + 2 * pad as u32);
+        let mut clips = BTreeMap::new();
+        clips.insert(
+            "Source".to_owned(),
+            MockImageSpec::tightly_packed(
+                vec![255u8; (w * h * 4) as usize],
+                w,
+                h,
+                PixelFormat::Rgba8,
+                PreMultiplication::UnPreMultiplied,
+            ),
+        );
+        let mut output = MockImageSpec::tightly_packed(
+            vec![0x55u8; (ow * oh * 4) as usize],
+            ow,
+            oh,
+            PixelFormat::Rgba8,
+            PreMultiplication::UnPreMultiplied,
+        );
+        output.origin = [-pad, -pad];
+        clips.insert("Output".to_owned(), output);
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert("radius".to_owned(), ParamValue::Double(0.1));
+        overrides.insert("mix".to_owned(), ParamValue::Double(1.0));
+
+        // SAFETY: `OfxGetPlugin(0)` returns a static exported `OfxPlugin`.
+        let report = unsafe {
+            run_mock_lifecycle(
+                ofx_plugin(0),
+                MockLifecycleRequest {
+                    context: EffectContext::Filter,
+                    time: 1.0,
+                    clips,
+                    param_overrides: overrides,
+                    aborted: false,
+                },
+            )
+        }
+        .unwrap();
+        assert_eq!(report.render_status, K_OFX_STAT_OK);
+
+        let alpha = |x: u32, y: u32| report.output_bytes[((y * ow + x) * 4 + 3) as usize];
+        let mid = oh / 2;
+        // Source center stays opaque; glow spreads into the margin just outside the source
+        // and fades out toward the far corner of the window.
+        assert!(alpha(ow / 2, mid) > 200);
+        assert!(alpha(pad as u32 - 1, mid) > 0);
+        assert!(alpha(pad as u32 - 1, mid) < alpha(pad as u32 + 1, mid));
+        assert!(alpha(0, 0) < alpha(pad as u32 - 1, mid));
+    }
 }

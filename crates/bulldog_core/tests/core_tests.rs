@@ -1,5 +1,7 @@
 use bulldog_core::dsp::gaussian_approx_blur;
-use bulldog_core::image::{copy_host_bypass, decode_host_to_linear, encode_linear_to_host};
+use bulldog_core::image::{
+    copy_host_bypass, decode_host_to_linear, decode_host_to_linear_at, encode_linear_to_host,
+};
 use bulldog_core::{
     AtomicAbort, BufferPool, ColorSpace, CoreError, DeterministicRng, HostImageMut, HostImageRef,
     LinearFrame, NeverAbort, ParamDescriptor, ParamSet, ParamValue, PixelFormat, PreMultiplication,
@@ -190,4 +192,56 @@ fn separable_blur_preserves_constant_field_and_respects_abort() {
     pool.release(dst);
     pool.release(scratch);
     assert_eq!(pool.cached_count(), 3);
+}
+
+#[test]
+fn images_are_placed_by_bounds_origin_when_windows_differ() {
+    // 2x2 source at canonical (1, 1) inside a 4x4 output window at (0, 0).
+    let src_px: [u8; 16] = [
+        10, 20, 30, 255, 40, 50, 60, 255, // row 0
+        70, 80, 90, 255, 100, 110, 120, 255, // row 1
+    ];
+    let src = HostImageRef::tightly_packed(&src_px, 2, 2, PixelFormat::Rgba8)
+        .unwrap()
+        .with_origin(1, 1);
+
+    // Bypass: the source lands at (1, 1) and everything else is cleared.
+    let mut raw_dst = vec![0xAAu8; 4 * 4 * 4];
+    let mut dst = HostImageMut::tightly_packed(&mut raw_dst, 4, 4, PixelFormat::Rgba8).unwrap();
+    copy_host_bypass(&src, &mut dst).unwrap();
+    let px = |x: usize, y: usize| &raw_dst[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
+    assert_eq!(px(1, 1), &src_px[0..4]);
+    assert_eq!(px(2, 2), &src_px[12..16]);
+    for (x, y) in [(0, 0), (3, 0), (0, 3), (3, 3), (3, 1)] {
+        assert_eq!(px(x, y), &[0, 0, 0, 0], "({x}, {y})");
+    }
+
+    // Decode into a larger window: margin stays transparent, source keeps its place.
+    let mut frame = LinearFrame::try_new(1, 1).unwrap();
+    decode_host_to_linear_at(
+        &src,
+        &mut frame,
+        [4, 4],
+        [0, 0],
+        ColorSpace::Linear,
+        PreMultiplication::UnPreMultiplied,
+        &NeverAbort,
+    )
+    .unwrap();
+    assert_eq!((frame.width(), frame.height()), (4, 4));
+    assert_eq!(frame.get_pixel(0, 0), Some(Rgba32F::TRANSPARENT));
+    assert!((frame.get_pixel(2, 2).unwrap().r - 100.0 / 255.0).abs() < 1e-6);
+
+    // A window that misses the source entirely decodes to all-transparent.
+    decode_host_to_linear_at(
+        &src,
+        &mut frame,
+        [2, 2],
+        [10, 10],
+        ColorSpace::Linear,
+        PreMultiplication::UnPreMultiplied,
+        &NeverAbort,
+    )
+    .unwrap();
+    assert!(frame.pixels().iter().all(|p| *p == Rgba32F::TRANSPARENT));
 }

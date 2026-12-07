@@ -10,11 +10,12 @@
     clippy::unreachable
 )]
 
+use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
     BufferPool, ColorSpace, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin,
-    IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    frame_time_to_key, hash_2d_signed, render_rows_parallel, safe_clamp_f32, safe_div_f32,
-    sanitize_f32,
+    IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs,
+    Rgba32F, frame_time_to_key, hash_2d_signed, normalized_radius_to_pixels, render_rows_parallel,
+    safe_clamp_f32, safe_div_f32, sanitize_f32,
 };
 
 /// OpenFX identifier for the Dulcia Nitentia Optical Vignette & Grain effect.
@@ -580,6 +581,235 @@ impl EffectPlugin for SilverRetainEffect {
     }
 }
 
+/// OpenFX identifier for the Dulcia Nitentia Film Scatter effect.
+pub const FILM_SCATTER_ID: &str = "br.com.bulldog.complements.dulcia_nitentia.film_scatter";
+
+const DEFAULT_SCATTER_COLOR: [f64; 4] = [1.0, 0.22, 0.04, 1.0];
+
+/// Physical red-amber emulsion back-scatter around bright linear highlights with RoD/RoI expansion.
+#[derive(Debug, Default)]
+pub struct FilmScatterEffect;
+
+impl FilmScatterEffect {
+    fn scatter_padding(rect: RectD, params: &ParamSet) -> f64 {
+        let intensity = params.get_double("intensity", 0.65, 0.0, 3.0);
+        let radius = params.get_double("radius", 0.02, 0.0, 0.15);
+        if intensity <= 1e-6 || radius <= 1e-6 {
+            return 0.0;
+        }
+        let ref_dim = rect.width().min(rect.height()).max(1.0);
+        (radius * ref_dim * 3.0).min(f64::from(MAX_BLUR_RADIUS_PX) * 3.0)
+    }
+}
+
+impl EffectPlugin for FilmScatterEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: FILM_SCATTER_ID.to_owned(),
+            label: "Bulldog Film Scatter".to_owned(),
+            grouping: "Bulldog Dulcia Nitentia".to_owned(),
+            description: "Simulates film emulsion red-amber back-scatter around intense highlights in linear light.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "threshold",
+                    "Threshold",
+                    "Linear luminance threshold above which highlights scatter",
+                    0.7,
+                    0.0,
+                    4.0,
+                ),
+                ParamDescriptor::double(
+                    "intensity",
+                    "Intensity",
+                    "Emulsion back-scatter emission strength (0 = off)",
+                    0.65,
+                    0.0,
+                    3.0,
+                ),
+                ParamDescriptor::double(
+                    "radius",
+                    "Spread Radius",
+                    "Scatter halo radius normalized to the shorter frame dimension",
+                    0.02,
+                    0.0,
+                    0.15,
+                ),
+                ParamDescriptor::rgba(
+                    "scatter_color",
+                    "Scatter Color",
+                    "Primary outer emulsion bounce tint (crimson-amber by default)",
+                    DEFAULT_SCATTER_COLOR,
+                ),
+                ParamDescriptor::double(
+                    "core_warmth",
+                    "Inner Warmth",
+                    "Tight warm inner fringe around bright edges before the wider outer halo",
+                    0.35,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let intensity = params.get_double("intensity", 0.65, 0.0, 3.0);
+        let radius = params.get_double("radius", 0.02, 0.0, 0.15);
+        (intensity <= 1e-6 || radius <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn region_of_definition(&self, src_rod: RectD, params: &ParamSet, _frame_time: f64) -> RectD {
+        let pad = Self::scatter_padding(src_rod, params);
+        src_rod.expand(pad, pad)
+    }
+
+    fn regions_of_interest(
+        &self,
+        render_window: RectD,
+        params: &ParamSet,
+        _frame_time: f64,
+    ) -> RectD {
+        let pad = Self::scatter_padding(render_window, params);
+        render_window.expand(pad, pad)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let threshold = params.get_double("threshold", 0.7, 0.0, 4.0) as f32;
+        let intensity = params.get_double("intensity", 0.65, 0.0, 3.0) as f32;
+        let radius_norm = params.get_double("radius", 0.02, 0.0, 0.15);
+        let [sr, sg, sb, _] = params.get_rgba("scatter_color", DEFAULT_SCATTER_COLOR);
+        let core_warmth = params.get_double("core_warmth", 0.35, 0.0, 1.0) as f32;
+
+        let width = src.width();
+        let height = src.height();
+        let radius_px = normalized_radius_to_pixels(radius_norm, width, height, MAX_BLUR_RADIUS_PX);
+        if intensity <= 1e-6 || radius_px == 0 {
+            return output.copy_from(src);
+        }
+
+        let mut highlights = pool.acquire(width, height)?;
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        // Extract highlight energy above threshold, weighted by source alpha.
+        let extract_res = render_rows_parallel(&mut highlights, ctx.abort, |y, row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            if let Some(s_row) = src_pixels.get(start..start + w_usize) {
+                for (s, h_px) in s_row.iter().zip(row.iter_mut()) {
+                    let clean = s.sanitized();
+                    let luma = clean.luma_rec709().max(0.0);
+                    let excess = (luma - threshold).max(0.0) * clean.a;
+                    *h_px = Rgba32F::new(excess, excess, excess, clean.a);
+                }
+            }
+        });
+        if let Err(err) = extract_res {
+            pool.release(highlights);
+            return Err(err);
+        }
+
+        let mut wide_halo = pool.acquire(width, height)?;
+        let mut scratch = pool.acquire(width, height)?;
+        let wide_res = gaussian_approx_blur(
+            &highlights,
+            &mut wide_halo,
+            &mut scratch,
+            radius_px,
+            ctx.abort,
+        );
+        if let Err(err) = wide_res {
+            pool.release(highlights);
+            pool.release(wide_halo);
+            pool.release(scratch);
+            return Err(err);
+        }
+
+        let tight_halo = if core_warmth > 1e-6 && radius_px >= 2 {
+            let mut tight = pool.acquire(width, height)?;
+            let tight_r = (radius_px / 3).max(1);
+            let tight_res =
+                gaussian_approx_blur(&highlights, &mut tight, &mut scratch, tight_r, ctx.abort);
+            if let Err(err) = tight_res {
+                pool.release(highlights);
+                pool.release(wide_halo);
+                pool.release(scratch);
+                pool.release(tight);
+                return Err(err);
+            }
+            Some(tight)
+        } else {
+            None
+        };
+        pool.release(highlights);
+        pool.release(scratch);
+
+        output.resize_clear(width, height)?;
+        let wide_pixels = wide_halo.pixels();
+        let tight_pixels = tight_halo.as_ref().map(LinearFrame::pixels);
+
+        let comp_res = render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            let range = start..start + w_usize;
+            if let (Some(s_row), Some(w_row)) = (
+                src_pixels.get(range.clone()),
+                wide_pixels.get(range.clone()),
+            ) {
+                let t_row = tight_pixels.and_then(|tp| tp.get(range));
+                for (i, ((s, w_px), o)) in s_row
+                    .iter()
+                    .zip(w_row.iter())
+                    .zip(out_row.iter_mut())
+                    .enumerate()
+                {
+                    let clean = s.sanitized();
+                    let w_energy = w_px.r.max(0.0) * intensity;
+                    let t_energy = t_row
+                        .and_then(|tr| tr.get(i))
+                        .map_or(0.0, |p| p.r.max(0.0) * intensity * core_warmth);
+
+                    let add_r = w_energy * sr + t_energy;
+                    let add_g = w_energy * sg + t_energy * 0.55;
+                    let add_b = w_energy * sb + t_energy * 0.12;
+
+                    let (base_r, base_g, base_b) = if clean.a <= 1e-6 {
+                        (0.0, 0.0, 0.0)
+                    } else {
+                        (clean.r.max(0.0), clean.g.max(0.0), clean.b.max(0.0))
+                    };
+
+                    let scatter_luma =
+                        safe_clamp_f32(0.2126 * add_r + 0.7152 * add_g + 0.0722 * add_b, 0.0, 1.0);
+                    let out_a = safe_clamp_f32(clean.a + scatter_luma * (1.0 - clean.a), 0.0, 1.0);
+                    *o = Rgba32F::new(
+                        sanitize_f32(base_r + add_r, 0.0).max(0.0),
+                        sanitize_f32(base_g + add_g, 0.0).max(0.0),
+                        sanitize_f32(base_b + add_b, 0.0).max(0.0),
+                        out_a,
+                    );
+                }
+            }
+        });
+        pool.release(wide_halo);
+        if let Some(tight) = tight_halo {
+            pool.release(tight);
+        }
+        comp_res
+    }
+}
+
 /// Returns static descriptors for every plugin in the Dulcia Nitentia suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -597,6 +827,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(CdlGradeEffect),
         Box::new(ToneTintEffect),
         Box::new(SilverRetainEffect),
+        Box::new(FilmScatterEffect),
     ]
 }
 
@@ -628,6 +859,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(SilverRetainEffect)
+    ),
+    (
+        DULCIA_FILM_SCATTER,
+        c"br.com.bulldog.complements.dulcia_nitentia.film_scatter",
+        1,
+        0,
+        || Box::new(FilmScatterEffect)
     ),
 );
 
@@ -919,5 +1157,55 @@ mod tests {
         for c in [nan.r, nan.g, nan.b, nan.a] {
             assert!(c.is_finite(), "{nan:?}");
         }
+    }
+
+    #[test]
+    fn film_scatter_emits_red_amber_halo_expands_rod_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = FilmScatterEffect;
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&params, 0.0), None);
+        let rod = effect.region_of_definition(RectD::new(0.0, 0.0, 100.0, 100.0), &params, 0.0);
+        assert!(rod.x1 < 0.0 && rod.x2 > 100.0);
+
+        params.insert("threshold", ParamValue::Double(0.3));
+        params.insert("intensity", ParamValue::Double(1.8));
+        params.insert("radius", ParamValue::Double(0.15));
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(24, 24).unwrap();
+        src.pixels_mut().fill(Rgba32F::BLACK);
+        src.set_pixel(12, 12, Rgba32F::new(2.0, 2.0, 2.0, 1.0));
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 24, 24),
+            rod: RectD::new(0.0, 0.0, 24.0, 24.0),
+            color_space: ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+
+        // Dark neighbor next to bright highlight receives warm red-dominant scatter halo.
+        let halo = out.get_pixel(14, 12).unwrap();
+        assert!(
+            halo.r > halo.g && halo.g > halo.b && halo.r > 0.01,
+            "{halo:?}"
+        );
+
+        params.insert("intensity", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&params, 0.0), Some(IdentityClip::Source));
     }
 }

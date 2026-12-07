@@ -11,8 +11,8 @@
 )]
 
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
+    BufferPool, ColorSpace, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin,
+    IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
     frame_time_to_key, hash_2d_signed, render_rows_parallel, safe_clamp_f32, safe_div_f32,
     sanitize_f32,
 };
@@ -336,6 +336,148 @@ impl EffectPlugin for CdlGradeEffect {
     }
 }
 
+/// OpenFX identifier for the Dulcia Nitentia Tone Tint effect.
+pub const TONE_TINT_ID: &str = "br.com.bulldog.complements.dulcia_nitentia.tone_tint";
+
+const TINT_SHADOWS: [f64; 4] = [0.02, 0.03, 0.10, 1.0];
+const TINT_MIDTONES: [f64; 4] = [0.45, 0.38, 0.30, 1.0];
+const TINT_HIGHLIGHTS: [f64; 4] = [1.0, 0.94, 0.82, 1.0];
+
+/// Shadow → midtone → highlight color ramp driven by image brightness (duotone / tritone).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToneRamp {
+    /// Color for the darkest tones.
+    pub shadows: Rgba32F,
+    /// Color for mid-grey.
+    pub midtones: Rgba32F,
+    /// Color for the brightest tones.
+    pub highlights: Rgba32F,
+    /// Blend between the original (`0`) and the fully tinted image (`1`).
+    pub mix: f32,
+}
+
+impl ToneRamp {
+    /// Reads the ramp from the effect parameters.
+    #[must_use]
+    pub fn from_params(params: &ParamSet) -> Self {
+        let color = |name: &str, default: [f64; 4]| {
+            let [r, g, b, _] = params.get_rgba(name, default);
+            Rgba32F::new(r, g, b, 1.0)
+        };
+        Self {
+            shadows: color("shadows", TINT_SHADOWS),
+            midtones: color("midtones", TINT_MIDTONES),
+            highlights: color("highlights", TINT_HIGHLIGHTS),
+            mix: params.get_double("mix", 1.0, 0.0, 1.0) as f32,
+        }
+    }
+
+    /// Tints one straight-alpha linear pixel. Fully transparent pixels stay transparent.
+    #[inline]
+    #[must_use]
+    pub fn apply(&self, px: Rgba32F) -> Rgba32F {
+        let p = px.sanitized();
+        if p.a <= 1e-6 {
+            return Rgba32F::TRANSPARENT;
+        }
+        let luma = p.luma_rec709().max(0.0);
+        // Rank brightness perceptually so the midtone color lands on mid-grey, not 50 % linear.
+        let t = safe_clamp_f32(
+            Rgba32F::new(luma, luma, luma, 1.0)
+                .from_linear(ColorSpace::Srgb)
+                .r,
+            0.0,
+            1.0,
+        );
+        let tint = if t < 0.5 {
+            self.shadows.lerp(self.midtones, t * 2.0)
+        } else {
+            self.midtones.lerp(self.highlights, t * 2.0 - 1.0)
+        };
+        // Highlights above 1.0 keep their energy (HDR) instead of clipping to the highlight color.
+        let graded = tint.scale_rgb(luma.max(1.0));
+        p.lerp(Rgba32F::new(graded.r, graded.g, graded.b, p.a), self.mix)
+    }
+}
+
+/// Re-colors the image along a shadow/midtone/highlight ramp by brightness.
+#[derive(Debug, Default)]
+pub struct ToneTintEffect;
+
+impl EffectPlugin for ToneTintEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: TONE_TINT_ID.to_owned(),
+            label: "Bulldog Tone Tint".to_owned(),
+            grouping: "Bulldog Dulcia Nitentia".to_owned(),
+            description: "Re-colors the image by brightness along a shadow, midtone and highlight color ramp (duotone or tritone looks).".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::rgba(
+                    "shadows",
+                    "Shadows",
+                    "Color given to the darkest tones",
+                    TINT_SHADOWS,
+                ),
+                ParamDescriptor::rgba(
+                    "midtones",
+                    "Midtones",
+                    "Color given to mid-grey (match Shadows or Highlights for a duotone)",
+                    TINT_MIDTONES,
+                ),
+                ParamDescriptor::rgba(
+                    "highlights",
+                    "Highlights",
+                    "Color given to the brightest tones",
+                    TINT_HIGHLIGHTS,
+                ),
+                ParamDescriptor::double(
+                    "mix",
+                    "Mix",
+                    "Blend between the original and the tinted image",
+                    1.0,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("mix", 1.0, 0.0, 1.0) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let ramp = ToneRamp::from_params(params);
+        let width = src.width();
+        output.resize_clear(width, src.height())?;
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            if let Some(s_row) = src_pixels.get(start..start + w_usize) {
+                for (s, o) in s_row.iter().zip(out_row.iter_mut()) {
+                    *o = ramp.apply(*s);
+                }
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Dulcia Nitentia suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -348,7 +490,11 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
 /// Instantiates every plugin in the Dulcia Nitentia suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
-    vec![Box::new(OpticalVignetteEffect), Box::new(CdlGradeEffect)]
+    vec![
+        Box::new(OpticalVignetteEffect),
+        Box::new(CdlGradeEffect),
+        Box::new(ToneTintEffect),
+    ]
 }
 
 bulldog_ofx::register_ofx_suite!(
@@ -365,6 +511,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(CdlGradeEffect)
+    ),
+    (
+        DULCIA_TONE_TINT,
+        c"br.com.bulldog.complements.dulcia_nitentia.tone_tint",
+        1,
+        0,
+        || Box::new(ToneTintEffect)
     ),
 );
 
@@ -548,6 +701,60 @@ mod tests {
             if let (Some(s), Some(o)) = (src.get_pixel(0, 0), a.get_pixel(0, 0)) {
                 assert_eq!(o, CdlGrade::from_params(&params).apply(s));
             }
+        }
+    }
+
+    fn ramp_with(overrides: &[(&str, ParamValue)]) -> ToneRamp {
+        let mut params = ParamSet::defaults_from(&ToneTintEffect.descriptor().params);
+        for (name, value) in overrides {
+            params.insert(*name, value.clone());
+        }
+        ToneRamp::from_params(&params)
+    }
+
+    fn close(a: Rgba32F, b: Rgba32F) -> bool {
+        [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a]
+            .iter()
+            .all(|d| d.abs() < 1e-4)
+    }
+
+    #[test]
+    fn tone_tint_maps_black_grey_white_to_the_ramp() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+        let ramp = ramp_with(&[]);
+        let grey = |v: f32| Rgba32F::new(v, v, v, 1.0);
+        assert!(close(ramp.apply(grey(0.0)), ramp.shadows));
+        assert!(close(ramp.apply(grey(1.0)), ramp.highlights));
+        // Linear 0.2140 is sRGB 0.5: perceptual mid-grey gets the midtone color.
+        assert!(close(ramp.apply(grey(0.214_041)), ramp.midtones));
+        // HDR above 1.0 scales the highlight color instead of clipping.
+        let hdr = ramp.apply(grey(4.0));
+        assert!((hdr.r - ramp.highlights.r * 4.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn tone_tint_mix_identity_and_hostile_pixels() {
+        let mut params = ParamSet::defaults_from(&ToneTintEffect.descriptor().params);
+        assert_eq!(ToneTintEffect.is_identity(&params, 0.0), None);
+        params.insert("mix", ParamValue::Double(0.0));
+        assert_eq!(
+            ToneTintEffect.is_identity(&params, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let px = Rgba32F::new(0.6, 0.2, 0.1, 0.5);
+        let half = ramp_with(&[("mix", ParamValue::Double(0.5))]);
+        let full = ramp_with(&[]);
+        assert!(close(half.apply(px), px.lerp(full.apply(px), 0.5)));
+        assert!((full.apply(px).a - 0.5).abs() < 1e-6);
+
+        assert_eq!(
+            full.apply(Rgba32F::new(0.9, 0.9, 0.9, 0.0)),
+            Rgba32F::TRANSPARENT
+        );
+        let nan = full.apply(Rgba32F::new(f32::NAN, f32::INFINITY, -3.0, 1.0));
+        for c in [nan.r, nan.g, nan.b, nan.a] {
+            assert!(c.is_finite(), "{nan:?}");
         }
     }
 }

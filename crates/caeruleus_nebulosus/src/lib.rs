@@ -607,6 +607,249 @@ impl EffectPlugin for DropCastEffect {
     }
 }
 
+/// OpenFX identifier for the Caeruleus Nebulosus Inset Frame utility.
+pub const INSET_FRAME_ID: &str = "br.com.bulldog.complements.caeruleus_nebulosus.inset_frame";
+
+const DEFAULT_BORDER_COLOR: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
+
+#[inline]
+fn rounded_box_sdf(px: f32, py: f32, half_w: f32, half_h: f32, radius: f32) -> f32 {
+    let r = safe_clamp_f32(radius, 0.0, half_w.min(half_h));
+    let qx = px.abs() - (half_w - r);
+    let qy = py.abs() - (half_h - r);
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+#[inline]
+fn smooth_edge(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let span = edge1 - edge0;
+    if span.abs() <= 1e-7 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = safe_clamp_f32((x - edge0) / span, 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Resolution-independent framed inset card with crop, rounded corners, border, and soft shadow.
+#[derive(Debug, Default)]
+pub struct InsetFrameEffect;
+
+impl InsetFrameEffect {
+    fn is_neutral(params: &ParamSet) -> bool {
+        let [px, py] = params.get_point2d("position", [0.5, 0.5], [-0.5, -0.5], [1.5, 1.5]);
+        let scale = params.get_double("scale", 0.55, 0.05, 2.0);
+        let crop_x = params.get_double("crop_x", 0.0, 0.0, 0.45);
+        let crop_y = params.get_double("crop_y", 0.0, 0.0, 0.45);
+        let corner = params.get_double("corner_radius", 0.06, 0.0, 0.5);
+        let border = params.get_double("border_width", 0.008, 0.0, 0.06);
+        (px - 0.5).abs() <= 1e-6
+            && (py - 0.5).abs() <= 1e-6
+            && (scale - 1.0).abs() <= 1e-6
+            && crop_x <= 1e-6
+            && crop_y <= 1e-6
+            && corner <= 1e-6
+            && border <= 1e-6
+    }
+}
+
+impl EffectPlugin for InsetFrameEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: INSET_FRAME_ID.to_owned(),
+            label: "Bulldog Inset Frame".to_owned(),
+            grouping: "Bulldog Caeruleus Nebulosus".to_owned(),
+            description: "Resolution-independent overlay card with scale, crop, rounded corners, anti-aliased border, and analytical shadow.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::point2d(
+                    "position",
+                    "Position",
+                    "Normalized center position of the inset frame",
+                    [0.5, 0.5],
+                    [-0.5, -0.5],
+                    [1.5, 1.5],
+                ),
+                ParamDescriptor::double(
+                    "scale",
+                    "Scale",
+                    "Uniform scale of the inset card relative to the full frame",
+                    0.55,
+                    0.05,
+                    2.0,
+                ),
+                ParamDescriptor::double(
+                    "crop_x",
+                    "Crop Horizontal",
+                    "Symmetrical crop fraction trimmed from left and right edges",
+                    0.0,
+                    0.0,
+                    0.45,
+                ),
+                ParamDescriptor::double(
+                    "crop_y",
+                    "Crop Vertical",
+                    "Symmetrical crop fraction trimmed from top and bottom edges",
+                    0.0,
+                    0.0,
+                    0.45,
+                ),
+                ParamDescriptor::double(
+                    "corner_radius",
+                    "Corner Radius",
+                    "Relative corner rounding of the inset card (0 = square, 0.5 = pill)",
+                    0.06,
+                    0.0,
+                    0.5,
+                ),
+                ParamDescriptor::double(
+                    "border_width",
+                    "Border Width",
+                    "Border stroke thickness normalized to frame height",
+                    0.008,
+                    0.0,
+                    0.06,
+                ),
+                ParamDescriptor::rgba(
+                    "border_color",
+                    "Border Color",
+                    "Linear color of the inset frame border",
+                    DEFAULT_BORDER_COLOR,
+                ),
+                ParamDescriptor::double(
+                    "shadow_opacity",
+                    "Shadow Opacity",
+                    "Opacity of the analytical drop shadow behind the card (0 = off)",
+                    0.45,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "shadow_softness",
+                    "Shadow Softness",
+                    "Outer shadow spread normalized to frame height",
+                    0.03,
+                    0.002,
+                    0.15,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        Self::is_neutral(params).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+        if Self::is_neutral(params) {
+            return output.copy_from(src);
+        }
+
+        let [pos_x, pos_y] = params.get_point2d("position", [0.5, 0.5], [-0.5, -0.5], [1.5, 1.5]);
+        let scale = params.get_double("scale", 0.55, 0.05, 2.0) as f32;
+        let crop_x = params.get_double("crop_x", 0.0, 0.0, 0.45) as f32;
+        let crop_y = params.get_double("crop_y", 0.0, 0.0, 0.45) as f32;
+        let corner_ratio = params.get_double("corner_radius", 0.06, 0.0, 0.5) as f32;
+        let border_w = params.get_double("border_width", 0.008, 0.0, 0.06) as f32;
+        let [br, bg, bb, ba] = params.get_rgba("border_color", DEFAULT_BORDER_COLOR);
+        let shadow_op = params.get_double("shadow_opacity", 0.45, 0.0, 1.0) as f32;
+        let shadow_soft = params.get_double("shadow_softness", 0.03, 0.002, 0.15) as f32;
+
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+        let aspect = safe_div_f32(width as f32, height as f32, 1.0);
+        let inv_scale_x = safe_div_f32(1.0, aspect * scale, 1.0);
+        let inv_scale_y = safe_div_f32(1.0, scale, 1.0);
+        let aa = inv_h.max(1e-4);
+
+        let half_w = 0.5 * aspect * scale * (1.0 - 2.0 * crop_x).max(0.02);
+        let half_h = 0.5 * scale * (1.0 - 2.0 * crop_y).max(0.02);
+        let min_side = half_w.min(half_h);
+        let corner_r = safe_clamp_f32(corner_ratio * 2.0 * min_side, 0.0, min_side);
+        let outer_w = half_w + border_w;
+        let outer_h = half_h + border_w;
+        let outer_r = corner_r + border_w;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            let py = v - pos_y;
+            for (x, o) in out_row.iter_mut().enumerate() {
+                let u = (x as f32 + 0.5) * inv_w;
+                let px = (u - pos_x) * aspect;
+
+                let d = rounded_box_sdf(px, py, half_w, half_h, corner_r);
+                let inner_cov = smooth_edge(aa, -aa, d);
+                let outer_cov = if border_w > 1e-6 {
+                    smooth_edge(border_w + aa, border_w - aa, d)
+                } else {
+                    inner_cov
+                };
+                let border_cov = (outer_cov - inner_cov).max(0.0);
+
+                let shadow_px = if shadow_op > 1e-6 {
+                    let d_sh = rounded_box_sdf(px - 0.012, py + 0.016, outer_w, outer_h, outer_r);
+                    if d_sh < shadow_soft {
+                        let t = safe_clamp_f32(1.0 - d_sh.max(0.0) / shadow_soft, 0.0, 1.0);
+                        let sa = shadow_op * t * t * (3.0 - 2.0 * t);
+                        if sa > 1e-6 {
+                            Rgba32F::new(0.0, 0.0, 0.0, sa)
+                        } else {
+                            Rgba32F::TRANSPARENT
+                        }
+                    } else {
+                        Rgba32F::TRANSPARENT
+                    }
+                } else {
+                    Rgba32F::TRANSPARENT
+                };
+
+                let border_px = if border_cov > 1e-6 && ba > 1e-6 {
+                    Rgba32F::new(
+                        br.max(0.0),
+                        bg.max(0.0),
+                        bb.max(0.0),
+                        safe_clamp_f32(border_cov * ba, 0.0, 1.0),
+                    )
+                } else {
+                    Rgba32F::TRANSPARENT
+                };
+
+                let img_px = if inner_cov > 1e-6 {
+                    let su = 0.5 + px * inv_scale_x;
+                    let sv = 0.5 + py * inv_scale_y;
+                    let mut sampled = src.sample_bilinear(su, sv, true);
+                    sampled.a = safe_clamp_f32(sampled.a * inner_cov, 0.0, 1.0);
+                    if sampled.a <= 1e-6 {
+                        Rgba32F::TRANSPARENT
+                    } else {
+                        sampled
+                    }
+                } else {
+                    Rgba32F::TRANSPARENT
+                };
+
+                *o = img_px.over(border_px.over(shadow_px));
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Caeruleus Nebulosus suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -623,6 +866,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(LetterboxMatteEffect),
         Box::new(ShapeMatteEffect),
         Box::new(DropCastEffect),
+        Box::new(InsetFrameEffect),
     ]
 }
 
@@ -647,6 +891,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(DropCastEffect)
+    ),
+    (
+        CAERULEUS_INSET_FRAME,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.inset_frame",
+        1,
+        0,
+        || Box::new(InsetFrameEffect)
     ),
 );
 
@@ -800,5 +1051,62 @@ mod tests {
         assert_eq!(effect.is_identity(&params, 0.0), None);
         params.insert("shadow_only", ParamValue::Bool(false));
         assert_eq!(effect.is_identity(&params, 0.0), Some(IdentityClip::Source));
+    }
+
+    #[test]
+    fn inset_frame_scales_adds_border_and_shadow_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = InsetFrameEffect;
+        let mut neutral = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&neutral, 0.0), None);
+        neutral.insert("scale", ParamValue::Double(1.0));
+        neutral.insert("corner_radius", ParamValue::Double(0.0));
+        neutral.insert("border_width", ParamValue::Double(0.0));
+        assert_eq!(
+            effect.is_identity(&neutral, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(40, 40).unwrap();
+        src.pixels_mut().fill(Rgba32F::new(0.1, 0.2, 0.9, 1.0));
+
+        let mut active = ParamSet::defaults_from(&effect.descriptor().params);
+        active.insert("scale", ParamValue::Double(0.5));
+        active.insert("corner_radius", ParamValue::Double(0.0));
+        active.insert("border_width", ParamValue::Double(0.05));
+        active.insert("border_color", ParamValue::Rgba([1.0, 0.0, 0.0, 1.0]));
+        active.insert("shadow_opacity", ParamValue::Double(0.7));
+        active.insert("shadow_softness", ParamValue::Double(0.08));
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 40, 40),
+            rod: RectD::new(0.0, 0.0, 40.0, 40.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out, &active, &ctx, &mut pool)
+            .unwrap();
+
+        // Center shows blue source; outer ring shows red border; top-left is transparent;
+        // just below the card shows soft black shadow.
+        assert!(out.get_pixel(20, 20).unwrap().b > 0.8);
+        let border_px = out.get_pixel(31, 20).unwrap();
+        assert!(border_px.r > 0.7 && border_px.b < 0.2, "{border_px:?}");
+        assert_eq!(out.get_pixel(1, 38).unwrap(), Rgba32F::TRANSPARENT);
+        let sh_px = out.get_pixel(20, 6).unwrap();
+        assert!(sh_px.a > 0.05 && sh_px.r < 0.05, "{sh_px:?}");
     }
 }

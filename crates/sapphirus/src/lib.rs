@@ -714,6 +714,224 @@ impl EffectPlugin for ChromaticSplitEffect {
     }
 }
 
+/// OpenFX identifier for the Sapphirus Radial Beams effect.
+pub const RADIAL_BEAMS_ID: &str = "br.com.bulldog.complements.sapphirus.radial_beams";
+
+/// Hard upper bound on volumetric raymarch samples per pixel (§0.5).
+pub const MAX_BEAM_SAMPLES: usize = 64;
+
+const DEFAULT_BEAM_TINT: [f64; 4] = [1.0, 0.94, 0.82, 1.0];
+const BEAM_BLEND_MODES: [&str; 2] = ["Add", "Screen"];
+
+/// Linear-light volumetric radial light shafts cast outward from a movable origin.
+#[derive(Debug, Default)]
+pub struct RadialBeamsEffect;
+
+impl EffectPlugin for RadialBeamsEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: RADIAL_BEAMS_ID.to_owned(),
+            label: "Bulldog Radial Beams".to_owned(),
+            grouping: "Bulldog Sapphirus".to_owned(),
+            description: "Linear-light volumetric radial light shafts raymarched from bright highlights outward from a movable origin.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::point2d(
+                    "source",
+                    "Light Origin",
+                    "Normalized coordinate from which volumetric light shafts radiate",
+                    [0.5, 0.75],
+                    [-0.5, -0.5],
+                    [1.5, 1.5],
+                ),
+                ParamDescriptor::double(
+                    "threshold",
+                    "Threshold",
+                    "Linear Rec.709 luminance threshold above which highlights emit shafts",
+                    0.55,
+                    0.0,
+                    4.0,
+                ),
+                ParamDescriptor::double(
+                    "intensity",
+                    "Intensity",
+                    "Volumetric beam emission strength (0 = off)",
+                    1.2,
+                    0.0,
+                    4.0,
+                ),
+                ParamDescriptor::double(
+                    "length",
+                    "Shaft Length",
+                    "Fraction of the pixel-to-origin vector accumulated along each ray",
+                    0.45,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "decay",
+                    "Decay",
+                    "Exponential falloff along each light shaft (higher extends farther)",
+                    0.7,
+                    0.05,
+                    1.0,
+                ),
+                ParamDescriptor::rgba(
+                    "tint",
+                    "Beam Tint",
+                    "Linear color multiplier applied to the light shafts",
+                    DEFAULT_BEAM_TINT,
+                ),
+                ParamDescriptor::choice(
+                    "blend_mode",
+                    "Blend Mode",
+                    "How volumetric beams composite over the source frame",
+                    0,
+                    &BEAM_BLEND_MODES,
+                ),
+                ParamDescriptor::int(
+                    "samples",
+                    "Ray Samples",
+                    "Number of radial march steps per pixel (higher is smoother)",
+                    32,
+                    4,
+                    MAX_BEAM_SAMPLES as i32,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let intensity = params.get_double("intensity", 1.2, 0.0, 4.0);
+        let length = params.get_double("length", 0.45, 0.0, 1.0);
+        (intensity <= 1e-6 || length <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let [sx, sy] = params.get_point2d("source", [0.5, 0.75], [-0.5, -0.5], [1.5, 1.5]);
+        let threshold = params.get_double("threshold", 0.55, 0.0, 4.0) as f32;
+        let intensity = params.get_double("intensity", 1.2, 0.0, 4.0) as f32;
+        let length = params.get_double("length", 0.45, 0.0, 1.0) as f32;
+        let decay = params.get_double("decay", 0.7, 0.05, 1.0) as f32;
+        let [tr, tg, tb, _] = params.get_rgba("tint", DEFAULT_BEAM_TINT);
+        let screen_blend = params.get_choice("blend_mode", 0, BEAM_BLEND_MODES.len()) == 1;
+        let samples = params.get_int("samples", 32, 4, MAX_BEAM_SAMPLES as i32) as usize;
+
+        if intensity <= 1e-6 || length <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        // Precompute step-normalized exponential weights once per frame (zero per-pixel powf).
+        let mut weights = [0.0_f32; MAX_BEAM_SAMPLES];
+        let mut weight_sum = 0.0_f32;
+        let inv_n = 1.0 / samples as f32;
+        for (k, slot) in weights.iter_mut().take(samples).enumerate() {
+            let frac = (k as f32 + 0.5) * inv_n;
+            let w = sanitize_f32(decay.powf(frac * 5.0), 0.0).max(0.0);
+            *slot = w;
+            weight_sum += w;
+        }
+        let norm = safe_div_f32(intensity, weight_sum, 0.0);
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+        let step_scale = length * inv_n;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let u = (x as f32 + 0.5) * inv_w;
+                let step_u = (sx - u) * step_scale;
+                let step_v = (sy - v) * step_scale;
+                // Deterministic Interleaved Gradient Noise jitter eliminates stepped banding.
+                let dither = (52.982_918_f32
+                    * (0.067_110_56_f32 * x as f32 + 0.005_837_15_f32 * y as f32).fract())
+                .fract();
+                let mut su = u + dither * step_u;
+                let mut sv = v + dither * step_v;
+
+                let (mut acc_r, mut acc_g, mut acc_b) = (0.0_f32, 0.0_f32, 0.0_f32);
+                for &w in weights.iter().take(samples) {
+                    let tap = src.sample_bilinear(su, sv, false);
+                    if tap.a > 1e-6 {
+                        let luma = tap.luma_rec709().max(0.0);
+                        let excess = (luma - threshold).max(0.0);
+                        if excess > 1e-6 {
+                            let gain = (excess / luma) * tap.a * w;
+                            acc_r += tap.r.max(0.0) * gain;
+                            acc_g += tap.g.max(0.0) * gain;
+                            acc_b += tap.b.max(0.0) * gain;
+                        }
+                    }
+                    su += step_u;
+                    sv += step_v;
+                }
+
+                let br = sanitize_f32(acc_r * norm * tr, 0.0).max(0.0);
+                let bg = sanitize_f32(acc_g * norm * tg, 0.0).max(0.0);
+                let bb = sanitize_f32(acc_b * norm * tb, 0.0).max(0.0);
+
+                let clean = s.sanitized();
+                let (base_r, base_g, base_b) = if clean.a <= 1e-6 {
+                    (0.0, 0.0, 0.0)
+                } else {
+                    (
+                        clean.r.max(0.0) * clean.a,
+                        clean.g.max(0.0) * clean.a,
+                        clean.b.max(0.0) * clean.a,
+                    )
+                };
+                let (pre_r, pre_g, pre_b) = if screen_blend {
+                    let screen = |a: f32, b_ch: f32| {
+                        let sa = safe_clamp_f32(a, 0.0, 1.0);
+                        let sb = safe_clamp_f32(b_ch, 0.0, 1.0);
+                        let hdr = (a - 1.0).max(0.0) + (b_ch - 1.0).max(0.0);
+                        1.0 - (1.0 - sa) * (1.0 - sb) + hdr
+                    };
+                    (screen(base_r, br), screen(base_g, bg), screen(base_b, bb))
+                } else {
+                    (base_r + br, base_g + bg, base_b + bb)
+                };
+
+                let beam_alpha = safe_clamp_f32(br.max(bg).max(bb), 0.0, 1.0);
+                let out_a = safe_clamp_f32(clean.a + beam_alpha * (1.0 - clean.a), 0.0, 1.0);
+                if out_a <= 1e-6 {
+                    *o = Rgba32F::TRANSPARENT;
+                } else {
+                    let inv_a = 1.0 / out_a;
+                    *o = Rgba32F::new(
+                        sanitize_f32(pre_r * inv_a, 0.0).max(0.0),
+                        sanitize_f32(pre_g * inv_a, 0.0).max(0.0),
+                        sanitize_f32(pre_b * inv_a, 0.0).max(0.0),
+                        out_a,
+                    );
+                }
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Sapphirus suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -730,6 +948,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(OpticalGlowEffect),
         Box::new(StrayLightEffect),
         Box::new(ChromaticSplitEffect),
+        Box::new(RadialBeamsEffect),
     ]
 }
 
@@ -754,6 +973,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(ChromaticSplitEffect)
+    ),
+    (
+        SAPPHIRUS_RADIAL_BEAMS,
+        c"br.com.bulldog.complements.sapphirus.radial_beams",
+        1,
+        0,
+        || Box::new(RadialBeamsEffect)
     ),
 );
 
@@ -991,5 +1217,60 @@ mod tests {
             ChromaticSplitEffect.is_identity(&params, 0.0),
             Some(IdentityClip::Source)
         );
+    }
+
+    #[test]
+    fn radial_beams_casts_shafts_away_from_source_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = RadialBeamsEffect;
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&params, 0.0), None);
+        params.insert("intensity", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&params, 0.0), Some(IdentityClip::Source));
+
+        let mut active = ParamSet::defaults_from(&effect.descriptor().params);
+        active.insert("source", ParamValue::Point2D([0.15, 0.5]));
+        active.insert("threshold", ParamValue::Double(0.3));
+        active.insert("intensity", ParamValue::Double(2.0));
+        active.insert("length", ParamValue::Double(0.75));
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(32, 32).unwrap();
+        src.pixels_mut().fill(Rgba32F::TRANSPARENT);
+        for y in 14..=18u32 {
+            for x in 11..=14u32 {
+                src.set_pixel(x, y, Rgba32F::new(2.0, 2.0, 2.0, 1.0));
+            }
+        }
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: bulldog_core::RectI::new(0, 0, 32, 32),
+            rod: RectD::new(0.0, 0.0, 32.0, 32.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out, &active, &ctx, &mut pool)
+            .unwrap();
+
+        // Downwind of bright patch (away from origin) receives volumetric light shaft.
+        let shaft = out.get_pixel(22, 16).unwrap();
+        assert!(
+            shaft.r > 0.2 && shaft.a > 0.1,
+            "expected outward shaft: {shaft:?}"
+        );
+        // Opposite side of origin stays dark and transparent.
+        assert_eq!(out.get_pixel(2, 16).unwrap(), Rgba32F::TRANSPARENT);
     }
 }

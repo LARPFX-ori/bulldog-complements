@@ -1356,6 +1356,29 @@ fn skin_tone_mask(px: Rgba32F) -> f32 {
     hue_w * sat_lo * sat_hi * val_w
 }
 
+fn bilateral_tap_table(radius_px: u32) -> (usize, [(i32, f32); MAX_BILATERAL_TAPS]) {
+    let half_taps = (radius_px as usize).clamp(1, MAX_BILATERAL_TAPS);
+    let radius_f = radius_px as f32;
+    let sigma_s = (radius_f * 0.65).max(0.85);
+    let inv_two_sigma_s2 = safe_div_f32(0.5, sigma_s * sigma_s, 0.5);
+    let extra = (radius_f - half_taps as f32).max(0.0);
+    let denom = half_taps.saturating_sub(1).max(1) as f32;
+
+    let mut taps = [(0_i32, 0.0_f32); MAX_BILATERAL_TAPS];
+    let mut prev_off = 0_i32;
+    for (idx, slot) in taps.iter_mut().take(half_taps).enumerate() {
+        let k = (idx + 1) as f32;
+        let frac = (idx as f32) / denom;
+        let raw_off = (k + extra * frac * frac).round() as i32;
+        let off = raw_off.max(prev_off + 1);
+        let span = (off - prev_off) as f32;
+        let d = off as f32;
+        *slot = (off, (-d * d * inv_two_sigma_s2).exp() * span);
+        prev_off = off;
+    }
+    (half_taps, taps)
+}
+
 /// Edge-preserving separable bilateral spatial denoiser and optional warm skin-tone smoother.
 #[derive(Debug, Default)]
 pub struct BilateralSmoothEffect;
@@ -1449,20 +1472,9 @@ impl EffectPlugin for BilateralSmoothEffect {
             return output.copy_from(src);
         }
 
-        let half_taps = (radius_px as usize).clamp(1, MAX_BILATERAL_TAPS);
-        let radius_f = radius_px as f32;
-        let step_f = safe_div_f32(radius_f, half_taps as f32, 1.0);
-        let sigma_s = (radius_f * 0.65).max(0.85);
-        let inv_two_sigma_s2 = safe_div_f32(0.5, sigma_s * sigma_s, 0.5);
+        let (half_taps, taps) = bilateral_tap_table(radius_px);
         let inv_two_sigma_r2 = safe_div_f32(0.5, sigma_r * sigma_r, 50.0);
         let inv_chroma = safe_div_f32(1.0, chroma_weight, 1.0);
-
-        let mut taps = [(0_i32, 0.0_f32); MAX_BILATERAL_TAPS];
-        for (idx, slot) in taps.iter_mut().take(half_taps).enumerate() {
-            let off = (((idx + 1) as f32) * step_f).round().max(1.0) as i32;
-            let d = off as f32;
-            *slot = (off, (-d * d * inv_two_sigma_s2).exp());
-        }
 
         let mut temp = pool.acquire(width, height)?;
         let src_pixels = src.pixels();
@@ -2278,5 +2290,17 @@ mod tests {
             cool_ripple > 0.05 && skin_ripple < 0.015,
             "cool={cool_ripple} skin={skin_ripple}"
         );
+
+        // Large radii (> MAX_BILATERAL_TAPS) must still include +/-1 and mixed parities to prevent comb aliasing.
+        for r in [15_u32, 24, 48] {
+            let (count, table) = bilateral_tap_table(r);
+            assert_eq!(count, MAX_BILATERAL_TAPS);
+            assert_eq!(table[0].0, 1, "radius {r} skipped +/-1 neighbor");
+            assert!(table.iter().take(count).any(|&(off, _)| off % 2 == 0));
+            assert!(table.iter().take(count).any(|&(off, _)| off % 2 == 1));
+            for w in table[..count].windows(2) {
+                assert!(w[1].0 > w[0].0, "non-monotone offsets for radius {r}");
+            }
+        }
     }
 }

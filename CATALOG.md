@@ -36,3 +36,4 @@ Todos os identificadores OpenFX seguem o prefixo `br.com.bulldog.complements.<su
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.pixel_blocks` | Bulldog Pixel Blocks | Filter | Preserva | Sim (`block_size=0`) | CPU (rayon) | Implementado |
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.frame_tremor` | Bulldog Frame Tremor | Filter | Preserva | Sim (`amplitude=0` e `rotation=0`) | CPU (rayon) | Implementado |
 | **Particulae Legales** | `BulldogParticulaeLegales.ofx.bundle` | `br.com.bulldog.complements.particulae_legales.ambient_embers` | Bulldog Ambient Embers | Filter | Preserva | Sim (`density=0`) | CPU (rayon) | Implementado |
+| **Particulae Legales** | `BulldogParticulaeLegales.ofx.bundle` | `br.com.bulldog.complements.particulae_legales.weather_drift` | Bulldog Weather Drift | Filter | Preserva | Sim (`density=0`) | CPU (rayon) | Implementado |

@@ -20,6 +20,7 @@ Todos os identificadores OpenFX seguem o prefixo `br.com.bulldog.complements.<su
 | **Glass Brokers** | `BulldogGlassBrokers.ofx.bundle` | `br.com.bulldog.complements.glass_brokers.facet_wipe` | Bulldog Facet Wipe 3D | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
 | **Glass Brokers** | `BulldogGlassBrokers.ofx.bundle` | `br.com.bulldog.complements.glass_brokers.pixel_smear` | Bulldog Pixel Smear | Filter | Preserva | Sim (`position=1`) | CPU (rayon) | Implementado |
 | **Glass Brokers** | `BulldogGlassBrokers.ofx.bundle` | `br.com.bulldog.complements.glass_brokers.sector_mirror` | Bulldog Sector Mirror | Filter | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |
+| **Glass Brokers** | `BulldogGlassBrokers.ofx.bundle` | `br.com.bulldog.complements.glass_brokers.voronoi_fracture` | Bulldog Voronoi Fracture | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.signal_drift` | Bulldog Signal Drift | Filter | Preserva | Sim (`intensity=0`) | CPU (rayon) | Implementado |
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.pattern_reveal` | Bulldog Pattern Reveal | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.pixel_blocks` | Bulldog Pixel Blocks | Filter | Preserva | Sim (`block_size=0`) | CPU (rayon) | Implementado |

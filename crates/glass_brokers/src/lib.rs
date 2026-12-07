@@ -18,7 +18,7 @@ pub use voronoi::{VORONOI_FRACTURE_ID, VoronoiFractureTransition};
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
     LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F, hash_2d,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f32,
+    render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f32, sanitize_f64,
 };
 
 /// OpenFX identifier for the Glass Brokers Facet Wipe 3D transition.
@@ -471,6 +471,202 @@ impl EffectPlugin for SectorMirrorEffect {
     }
 }
 
+/// OpenFX identifier for the Glass Brokers Fluid Refract distortion effect.
+pub const FLUID_REFRACT_ID: &str = "br.com.bulldog.complements.glass_brokers.fluid_refract";
+
+const REFRACT_MODES: [&str; 3] = ["Concentric Rings", "Travelling Swell", "Spiral Twist"];
+const REFRACT_EDGE_MODES: [&str; 3] = ["Mirror", "Clamp", "Transparent"];
+
+#[inline]
+fn mirror_coord(t: f32) -> f32 {
+    let clean = sanitize_f32(t, 0.5);
+    let m = clean.rem_euclid(2.0);
+    safe_clamp_f32(if m > 1.0 { 2.0 - m } else { m }, 0.0, 1.0)
+}
+
+/// Deterministic animated optical refraction distortion (concentric rings, travelling swell,
+/// and spiral vortex twist) with optional analytical specular crest sheen.
+#[derive(Debug, Default)]
+pub struct FluidRefractEffect;
+
+impl EffectPlugin for FluidRefractEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: FLUID_REFRACT_ID.to_owned(),
+            label: "Bulldog Fluid Refract".to_owned(),
+            grouping: "Bulldog Glass Brokers".to_owned(),
+            description: "Deterministic animated refractive surface distortion supporting concentric rings, travelling swells, and spiral twists.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::choice(
+                    "mode",
+                    "Pattern",
+                    "Refractive surface field geometry",
+                    0,
+                    &REFRACT_MODES,
+                ),
+                ParamDescriptor::double(
+                    "amplitude",
+                    "Amplitude",
+                    "Normalized refractive displacement strength (0 = off)",
+                    0.025,
+                    0.0,
+                    0.25,
+                ),
+                ParamDescriptor::double(
+                    "frequency",
+                    "Frequency",
+                    "Spatial wave cycles per frame height (or vortex tightness in Spiral Twist)",
+                    8.0,
+                    0.5,
+                    32.0,
+                ),
+                ParamDescriptor::double(
+                    "speed",
+                    "Flow Speed",
+                    "Deterministic phase animation speed per timeline unit",
+                    0.15,
+                    -2.0,
+                    2.0,
+                ),
+                ParamDescriptor::point2d(
+                    "center",
+                    "Origin",
+                    "Normalized center for Concentric Rings and Spiral Twist",
+                    [0.5, 0.5],
+                    [0.0, 0.0],
+                    [1.0, 1.0],
+                ),
+                ParamDescriptor::double(
+                    "angle_deg",
+                    "Wave Angle",
+                    "Propagation angle in degrees for Travelling Swell mode",
+                    0.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::double(
+                    "sheen",
+                    "Surface Sheen",
+                    "Subtle linear specular crest highlight derived from the refractive slope",
+                    0.15,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::choice(
+                    "edge_mode",
+                    "Edge Mode",
+                    "How displaced samples outside the frame boundary are filled",
+                    0,
+                    &REFRACT_EDGE_MODES,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("amplitude", 0.025, 0.0, 0.25) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let mode = params.get_choice("mode", 0, REFRACT_MODES.len());
+        let amplitude = params.get_double("amplitude", 0.025, 0.0, 0.25) as f32;
+        let frequency = params.get_double("frequency", 8.0, 0.5, 32.0) as f32;
+        let speed = params.get_double("speed", 0.15, -2.0, 2.0) as f32;
+        let [cx, cy] = params.get_point2d("center", [0.5, 0.5], [0.0, 0.0], [1.0, 1.0]);
+        let angle = (params.get_double("angle_deg", 0.0, -180.0, 180.0) as f32).to_radians();
+        let sheen = params.get_double("sheen", 0.15, 0.0, 1.0) as f32;
+        let edge_mode = params.get_choice("edge_mode", 0, REFRACT_EDGE_MODES.len());
+
+        if amplitude <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+        let aspect = safe_div_f32(width as f32, height as f32, 1.0);
+        let inv_aspect = safe_div_f32(1.0, aspect, 1.0);
+        let (sin_a, cos_a) = angle.sin_cos();
+        let phase = (sanitize_f64(ctx.frame_time, 0.0) as f32) * speed * TAU * 0.1;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            let dy = v - cy;
+            for (x, o) in out_row.iter_mut().enumerate() {
+                let u = (x as f32 + 0.5) * inv_w;
+                let dx = (u - cx) * aspect;
+
+                let (su, sv, slope) = match mode {
+                    1 => {
+                        let along = dx * cos_a + dy * sin_a;
+                        let across = -dx * sin_a + dy * cos_a;
+                        let arg1 = along * frequency * TAU - phase;
+                        let arg2 = (along * 0.6 + across * 0.35) * frequency * TAU + phase * 0.7;
+                        let disp = (0.75 * arg1.sin() + 0.25 * arg2.sin()) * amplitude;
+                        let sl = 0.75 * arg1.cos() + 0.25 * arg2.cos();
+                        (u - sin_a * disp * inv_aspect, v + cos_a * disp, sl)
+                    }
+                    2 => {
+                        let r2 = dx * dx + dy * dy;
+                        let env = (-r2 * (0.8 + 0.25 * frequency)).exp();
+                        let theta = amplitude * (18.0 + 3.0 * phase.sin()) * env;
+                        let (st, ct) = theta.sin_cos();
+                        let rx = dx * ct - dy * st;
+                        let ry = dx * st + dy * ct;
+                        (cx + rx * inv_aspect, cy + ry, (theta * 0.5).sin() * env)
+                    }
+                    _ => {
+                        let r = (dx * dx + dy * dy).sqrt();
+                        let (rx, ry) = if r > 1e-5 {
+                            (dx / r, dy / r)
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        let env = 1.0 / (1.0 + 1.5 * r);
+                        let arg = r * frequency * TAU - phase;
+                        let disp = arg.sin() * amplitude * env;
+                        let sl = arg.cos() * env * (rx * 0.6 + ry * 0.8);
+                        (u + rx * disp * inv_aspect, v + ry * disp, sl)
+                    }
+                };
+
+                let mut px = match edge_mode {
+                    1 => src.sample_bilinear(su, sv, true),
+                    2 => src.sample_bilinear(su, sv, false),
+                    _ => src.sample_bilinear(mirror_coord(su), mirror_coord(sv), true),
+                };
+
+                if sheen > 1e-6 && px.a > 1e-6 {
+                    let spec = slope.max(0.0).powi(3) * sheen * 0.45;
+                    px = Rgba32F::new(
+                        sanitize_f32(px.r + spec, 0.0).max(0.0),
+                        sanitize_f32(px.g + spec, 0.0).max(0.0),
+                        sanitize_f32(px.b + spec, 0.0).max(0.0),
+                        px.a,
+                    );
+                }
+                *o = px;
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Glass Brokers suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -488,6 +684,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(PixelSmearEffect),
         Box::new(SectorMirrorEffect),
         Box::new(VoronoiFractureTransition),
+        Box::new(FluidRefractEffect),
     ]
 }
 
@@ -519,6 +716,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(VoronoiFractureTransition)
+    ),
+    (
+        GLASS_BROKERS_FLUID_REFRACT,
+        c"br.com.bulldog.complements.glass_brokers.fluid_refract",
+        1,
+        0,
+        || Box::new(FluidRefractEffect)
     ),
 );
 
@@ -803,5 +1007,76 @@ mod tests {
                 .iter()
                 .all(|p| p.r.is_finite() && p.a.is_finite())
         );
+    }
+
+    #[test]
+    fn fluid_refract_displaces_all_three_modes_deterministically_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = FluidRefractEffect;
+        let mut id_params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_params, 0.0), None);
+        id_params.insert("amplitude", ParamValue::Double(0.0));
+        assert_eq!(
+            effect.is_identity(&id_params, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(24, 24).unwrap();
+        for y in 0..24u32 {
+            for x in 0..24u32 {
+                src.set_pixel(
+                    x,
+                    y,
+                    Rgba32F::new(x as f32 / 23.0, y as f32 / 23.0, 0.5, 1.0),
+                );
+            }
+        }
+        let mk_ctx = |t: f64| RenderContext {
+            frame_time: t,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 24, 24),
+            rod: RectD::new(0.0, 0.0, 24.0, 24.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+
+        for mode in 0..REFRACT_MODES.len() {
+            let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+            params.insert("mode", ParamValue::Choice(mode));
+            params.insert("amplitude", ParamValue::Double(0.08));
+            params.insert("speed", ParamValue::Double(0.5));
+
+            let mut f10_a = pool.acquire(1, 1).unwrap();
+            let mut f25 = pool.acquire(1, 1).unwrap();
+            let mut f10_b = pool.acquire(1, 1).unwrap();
+            effect
+                .render(&inputs, &mut f10_a, &params, &mk_ctx(10.0), &mut pool)
+                .unwrap();
+            effect
+                .render(&inputs, &mut f25, &params, &mk_ctx(25.0), &mut pool)
+                .unwrap();
+            effect
+                .render(&inputs, &mut f10_b, &params, &mk_ctx(10.0), &mut pool)
+                .unwrap();
+
+            assert_eq!(f10_a, f10_b);
+            assert_ne!(f10_a, f25);
+            assert_ne!(f10_a, src);
+            assert!(
+                f10_a
+                    .pixels()
+                    .iter()
+                    .all(|p| p.r.is_finite() && p.a.is_finite())
+            );
+        }
     }
 }

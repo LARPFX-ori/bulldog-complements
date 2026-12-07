@@ -12,10 +12,11 @@
 
 use core::f32::consts::{PI, TAU};
 
+use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f32,
+    LinearFrame, ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs, Rgba32F,
+    normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f32,
 };
 
 /// OpenFX identifier for the Caeruleus Nebulosus Letterbox Matte utility.
@@ -409,6 +410,203 @@ impl EffectPlugin for ShapeMatteEffect {
     }
 }
 
+/// OpenFX identifier for the Caeruleus Nebulosus Drop Cast shadow utility.
+pub const DROP_CAST_ID: &str = "br.com.bulldog.complements.caeruleus_nebulosus.drop_cast";
+
+const DEFAULT_SHADOW_COLOR: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// Resolution-independent soft alpha-projected shadow with RoD/RoI expansion.
+#[derive(Debug, Default)]
+pub struct DropCastEffect;
+
+impl DropCastEffect {
+    fn shadow_padding(rect: RectD, params: &ParamSet) -> f64 {
+        let opacity = params.get_double("opacity", 0.75, 0.0, 1.0);
+        let shadow_only = params.get_bool("shadow_only", false);
+        if opacity <= 1e-6 && !shadow_only {
+            return 0.0;
+        }
+        let dist = params.get_double("distance", 0.03, 0.0, 0.25);
+        let soft = params.get_double("softness", 0.02, 0.0, 0.15);
+        let ref_dim = rect.width().min(rect.height()).max(1.0);
+        let blur_pad = (soft * ref_dim * 3.0).min(f64::from(MAX_BLUR_RADIUS_PX) * 3.0);
+        dist * ref_dim + blur_pad
+    }
+}
+
+impl EffectPlugin for DropCastEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: DROP_CAST_ID.to_owned(),
+            label: "Bulldog Drop Cast".to_owned(),
+            grouping: "Bulldog Caeruleus Nebulosus".to_owned(),
+            description: "Resolution-independent soft alpha-projected shadow composited behind the source layer with RoD/RoI expansion.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "distance",
+                    "Distance",
+                    "Shadow displacement normalized to the shorter frame dimension",
+                    0.03,
+                    0.0,
+                    0.25,
+                ),
+                ParamDescriptor::double(
+                    "angle_deg",
+                    "Angle",
+                    "Shadow cast direction in degrees (-45 casts down-right)",
+                    -45.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::double(
+                    "softness",
+                    "Softness",
+                    "Shadow blur radius normalized to the shorter frame dimension",
+                    0.02,
+                    0.0,
+                    0.15,
+                ),
+                ParamDescriptor::double(
+                    "opacity",
+                    "Opacity",
+                    "Shadow opacity multiplier (0 = off)",
+                    0.75,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::rgba(
+                    "shadow_color",
+                    "Shadow Color",
+                    "Linear color tint of the projected shadow",
+                    DEFAULT_SHADOW_COLOR,
+                ),
+                ParamDescriptor::boolean(
+                    "shadow_only",
+                    "Shadow Only",
+                    "Output only the projected shadow without compositing the source foreground",
+                    false,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let opacity = params.get_double("opacity", 0.75, 0.0, 1.0);
+        let shadow_only = params.get_bool("shadow_only", false);
+        (opacity <= 1e-6 && !shadow_only).then_some(IdentityClip::Source)
+    }
+
+    fn region_of_definition(&self, src_rod: RectD, params: &ParamSet, _frame_time: f64) -> RectD {
+        let pad = Self::shadow_padding(src_rod, params);
+        src_rod.expand(pad, pad)
+    }
+
+    fn regions_of_interest(
+        &self,
+        render_window: RectD,
+        params: &ParamSet,
+        _frame_time: f64,
+    ) -> RectD {
+        let pad = Self::shadow_padding(render_window, params);
+        render_window.expand(pad, pad)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let dist = params.get_double("distance", 0.03, 0.0, 0.25) as f32;
+        let angle = (params.get_double("angle_deg", -45.0, -180.0, 180.0) as f32).to_radians();
+        let soft = params.get_double("softness", 0.02, 0.0, 0.15);
+        let opacity = params.get_double("opacity", 0.75, 0.0, 1.0) as f32;
+        let [sr, sg, sb, _] = params.get_rgba("shadow_color", DEFAULT_SHADOW_COLOR);
+        let shadow_only = params.get_bool("shadow_only", false);
+
+        if opacity <= 1e-6 && !shadow_only {
+            return output.copy_from(src);
+        }
+
+        let width = src.width();
+        let height = src.height();
+        let w_f = width as f32;
+        let h_f = height as f32;
+        let min_dim = w_f.min(h_f);
+        let inv_w = safe_div_f32(1.0, w_f, 1.0);
+        let inv_h = safe_div_f32(1.0, h_f, 1.0);
+        let (sin_a, cos_a) = angle.sin_cos();
+        let off_u = cos_a * dist * safe_div_f32(min_dim, w_f, 1.0);
+        let off_v = sin_a * dist * safe_div_f32(min_dim, h_f, 1.0);
+
+        let mut shifted = pool.acquire(width, height)?;
+        let shift_res = render_rows_parallel(&mut shifted, ctx.abort, |y, row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            for (x, m) in row.iter_mut().enumerate() {
+                let u = (x as f32 + 0.5) * inv_w;
+                let a = src.sample_bilinear(u - off_u, v - off_v, false).a;
+                // Store alpha = 1.0 so gaussian_approx_blur convolves shadow coverage
+                // without unpremultiplying away the smooth falloff into transparency.
+                *m = Rgba32F::new(a, a, a, 1.0);
+            }
+        });
+        if let Err(err) = shift_res {
+            pool.release(shifted);
+            return Err(err);
+        }
+
+        let blur_px = normalized_radius_to_pixels(soft, width, height, MAX_BLUR_RADIUS_PX);
+        let shadow_map = if blur_px > 0 {
+            let mut blurred = pool.acquire(width, height)?;
+            let mut scratch = pool.acquire(width, height)?;
+            let blur_res =
+                gaussian_approx_blur(&shifted, &mut blurred, &mut scratch, blur_px, ctx.abort);
+            pool.release(shifted);
+            pool.release(scratch);
+            if let Err(err) = blur_res {
+                pool.release(blurred);
+                return Err(err);
+            }
+            blurred
+        } else {
+            shifted
+        };
+
+        output.resize_clear(width, height)?;
+        let src_pixels = src.pixels();
+        let map_pixels = shadow_map.pixels();
+        let w_usize = width as usize;
+
+        let comp_res = render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            let range = start..start + w_usize;
+            if let (Some(s_row), Some(m_row)) =
+                (src_pixels.get(range.clone()), map_pixels.get(range))
+            {
+                for ((s, m), o) in s_row.iter().zip(m_row.iter()).zip(out_row.iter_mut()) {
+                    let sa = safe_clamp_f32(m.r * opacity, 0.0, 1.0);
+                    let shadow = if sa <= 1e-6 {
+                        Rgba32F::TRANSPARENT
+                    } else {
+                        Rgba32F::new(sr.max(0.0), sg.max(0.0), sb.max(0.0), sa)
+                    };
+                    *o = if shadow_only { shadow } else { s.over(shadow) };
+                }
+            }
+        });
+        pool.release(shadow_map);
+        comp_res
+    }
+}
+
 /// Returns static descriptors for every plugin in the Caeruleus Nebulosus suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -421,7 +619,11 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
 /// Instantiates every plugin in the Caeruleus Nebulosus suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
-    vec![Box::new(LetterboxMatteEffect), Box::new(ShapeMatteEffect)]
+    vec![
+        Box::new(LetterboxMatteEffect),
+        Box::new(ShapeMatteEffect),
+        Box::new(DropCastEffect),
+    ]
 }
 
 bulldog_ofx::register_ofx_suite!(
@@ -439,11 +641,18 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(ShapeMatteEffect)
     ),
+    (
+        CAERULEUS_DROP_CAST,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.drop_cast",
+        1,
+        0,
+        || Box::new(DropCastEffect)
+    ),
 );
 
 #[cfg(test)]
 mod tests {
-    use bulldog_core::{BackendKind, NeverAbort, ParamValue, RectD, RectI};
+    use bulldog_core::{BackendKind, NeverAbort, ParamValue, RectI};
     use bulldog_ofx::validate_suite;
 
     use super::*;
@@ -527,5 +736,69 @@ mod tests {
         for c in [out.r, out.g, out.b, out.a] {
             assert!(c.is_finite(), "{out:?}");
         }
+    }
+
+    #[test]
+    fn drop_cast_offsets_and_blurs_shadow_expands_rod_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = DropCastEffect;
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&params, 0.0), None);
+        let rod = effect.region_of_definition(RectD::new(0.0, 0.0, 100.0, 100.0), &params, 0.0);
+        assert!(rod.x1 < 0.0 && rod.x2 > 100.0);
+
+        params.insert("distance", ParamValue::Double(0.15));
+        params.insert("angle_deg", ParamValue::Double(-45.0));
+        params.insert("softness", ParamValue::Double(0.05));
+        params.insert("opacity", ParamValue::Double(0.8));
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(32, 32).unwrap();
+        src.pixels_mut().fill(Rgba32F::TRANSPARENT);
+        for y in 14..=18u32 {
+            for x in 14..=18u32 {
+                src.set_pixel(x, y, Rgba32F::WHITE);
+            }
+        }
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 32, 32),
+            rod: RectD::new(0.0, 0.0, 32.0, 32.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+
+        // Foreground white stays intact; down-right receives dark shadow; up-left stays clear.
+        assert!(out.get_pixel(16, 16).unwrap().r > 0.95);
+        let cast = out.get_pixel(20, 12).unwrap();
+        assert!(cast.a > 0.1 && cast.r < 0.05, "{cast:?}");
+        assert!(out.get_pixel(9, 23).unwrap().a < 0.02);
+
+        // Shadow-only drops foreground white at center.
+        params.insert("shadow_only", ParamValue::Bool(true));
+        effect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+        assert!(out.get_pixel(16, 16).unwrap().r < 0.05);
+
+        // Identity when opacity == 0 and shadow_only == false.
+        params.insert("opacity", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&params, 0.0), None);
+        params.insert("shadow_only", ParamValue::Bool(false));
+        assert_eq!(effect.is_identity(&params, 0.0), Some(IdentityClip::Source));
     }
 }

@@ -820,6 +820,231 @@ impl EffectPlugin for FilmScatterEffect {
     }
 }
 
+/// OpenFX identifier for the Dulcia Nitentia Focal Tilt effect.
+pub const FOCAL_TILT_ID: &str = "br.com.bulldog.complements.dulcia_nitentia.focal_tilt";
+
+const FOCAL_TILT_MODES: [&str; 2] = ["Linear Band", "Radial Spot"];
+
+/// Resolution-independent planar/radial selective focus blur using a 2-stage linear Gaussian
+/// pyramid to avoid mid-transition ghosting, with optional miniature saturation punch.
+#[derive(Debug, Default)]
+pub struct FocalTiltEffect;
+
+impl EffectPlugin for FocalTiltEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: FOCAL_TILT_ID.to_owned(),
+            label: "Bulldog Focal Tilt".to_owned(),
+            grouping: "Bulldog Dulcia Nitentia".to_owned(),
+            description: "Selective linear-light depth-of-field tilt blur with rotatable focus band or radial focal spot.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::choice(
+                    "mode",
+                    "Focus Shape",
+                    "Geometry of the in-focus zone (Linear Band or Radial Spot)",
+                    0,
+                    &FOCAL_TILT_MODES,
+                ),
+                ParamDescriptor::point2d(
+                    "center",
+                    "Focus Center",
+                    "Normalized anchor point of the sharp focus zone",
+                    [0.5, 0.5],
+                    [0.0, 0.0],
+                    [1.0, 1.0],
+                ),
+                ParamDescriptor::double(
+                    "angle_deg",
+                    "Band Angle",
+                    "Rotation angle in degrees for Linear Band mode (0 = horizontal)",
+                    0.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::double(
+                    "focus_width",
+                    "Focus Width",
+                    "Half-width of the fully sharp focus zone in frame-height units",
+                    0.22,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "falloff",
+                    "Transition Falloff",
+                    "Smooth distance from full sharpness to maximum defocus blur",
+                    0.25,
+                    0.01,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "blur_radius",
+                    "Blur Radius",
+                    "Maximum out-of-focus blur radius normalized to the shorter frame dimension",
+                    0.018,
+                    0.0,
+                    0.12,
+                ),
+                ParamDescriptor::double(
+                    "saturation_boost",
+                    "Saturation Boost",
+                    "Optional linear Rec.709 saturation adjustment for miniature-scene punch",
+                    0.0,
+                    -0.5,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let blur = params.get_double("blur_radius", 0.018, 0.0, 0.12);
+        let sat = params.get_double("saturation_boost", 0.0, -0.5, 1.0);
+        (blur <= 1e-6 && sat.abs() <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let radial = params.get_choice("mode", 0, FOCAL_TILT_MODES.len()) == 1;
+        let [cx, cy] = params.get_point2d("center", [0.5, 0.5], [0.0, 0.0], [1.0, 1.0]);
+        let angle = (params.get_double("angle_deg", 0.0, -180.0, 180.0) as f32).to_radians();
+        let focus_w = params.get_double("focus_width", 0.22, 0.0, 1.0) as f32;
+        let falloff = params.get_double("falloff", 0.25, 0.01, 1.0) as f32;
+        let blur_norm = params.get_double("blur_radius", 0.018, 0.0, 0.12);
+        let sat_boost = params.get_double("saturation_boost", 0.0, -0.5, 1.0) as f32;
+
+        let width = src.width();
+        let height = src.height();
+        let full_r = normalized_radius_to_pixels(blur_norm, width, height, MAX_BLUR_RADIUS_PX);
+        if full_r == 0 && sat_boost.abs() <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let (full_blur, mid_blur) = if full_r > 0 {
+            let mut full = pool.acquire(width, height)?;
+            let mut scratch = pool.acquire(width, height)?;
+            let full_res = gaussian_approx_blur(src, &mut full, &mut scratch, full_r, ctx.abort);
+            if let Err(err) = full_res {
+                pool.release(full);
+                pool.release(scratch);
+                return Err(err);
+            }
+            let mid = if full_r >= 2 {
+                let mut m = pool.acquire(width, height)?;
+                let mid_r = (full_r / 2).max(1);
+                let mid_res = gaussian_approx_blur(src, &mut m, &mut scratch, mid_r, ctx.abort);
+                if let Err(err) = mid_res {
+                    pool.release(full);
+                    pool.release(scratch);
+                    pool.release(m);
+                    return Err(err);
+                }
+                Some(m)
+            } else {
+                None
+            };
+            pool.release(scratch);
+            (Some(full), mid)
+        } else {
+            (None, None)
+        };
+
+        output.resize_clear(width, height)?;
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+        let aspect = safe_div_f32(width as f32, height as f32, 1.0);
+        let (sin_a, cos_a) = angle.sin_cos();
+        let inv_falloff = safe_div_f32(1.0, falloff, 100.0);
+        let sat_mult = 1.0 + sat_boost;
+
+        let src_pixels = src.pixels();
+        let full_pixels = full_blur.as_ref().map(LinearFrame::pixels);
+        let mid_pixels = mid_blur.as_ref().map(LinearFrame::pixels);
+        let w_usize = width as usize;
+
+        let comp_res = render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            let dy = v - cy;
+            let start = (y as usize).saturating_mul(w_usize);
+            let range = start..start + w_usize;
+            let Some(s_row) = src_pixels.get(range.clone()) else {
+                return;
+            };
+            let f_row = full_pixels.and_then(|fp| fp.get(range.clone()));
+            let m_row = mid_pixels.and_then(|mp| mp.get(range));
+
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let mut px = if let Some(fr) = f_row {
+                    let u = (x as f32 + 0.5) * inv_w;
+                    let dx = (u - cx) * aspect;
+                    let dist = if radial {
+                        (dx * dx + dy * dy).sqrt()
+                    } else {
+                        (-dx * sin_a + dy * cos_a).abs()
+                    };
+                    let t = safe_clamp_f32((dist - focus_w) * inv_falloff, 0.0, 1.0);
+                    let defocus = t * t * (3.0 - 2.0 * t);
+
+                    if defocus <= 1e-6 {
+                        s.sanitized()
+                    } else if let Some(fp) = fr.get(x) {
+                        if let Some(mp) = m_row.and_then(|mr| mr.get(x)) {
+                            if defocus <= 0.5 {
+                                s.premultiply()
+                                    .lerp(mp.premultiply(), defocus * 2.0)
+                                    .unpremultiply()
+                            } else {
+                                mp.premultiply()
+                                    .lerp(fp.premultiply(), (defocus - 0.5) * 2.0)
+                                    .unpremultiply()
+                            }
+                        } else {
+                            s.premultiply()
+                                .lerp(fp.premultiply(), defocus)
+                                .unpremultiply()
+                        }
+                    } else {
+                        s.sanitized()
+                    }
+                } else {
+                    s.sanitized()
+                };
+
+                if sat_boost.abs() > 1e-6 && px.a > 1e-6 {
+                    let luma = px.luma_rec709();
+                    px = Rgba32F::new(
+                        sanitize_f32(luma + (px.r - luma) * sat_mult, 0.0).max(0.0),
+                        sanitize_f32(luma + (px.g - luma) * sat_mult, 0.0).max(0.0),
+                        sanitize_f32(luma + (px.b - luma) * sat_mult, 0.0).max(0.0),
+                        px.a,
+                    );
+                }
+                *o = px;
+            }
+        });
+
+        if let Some(f) = full_blur {
+            pool.release(f);
+        }
+        if let Some(m) = mid_blur {
+            pool.release(m);
+        }
+        comp_res
+    }
+}
+
 /// Returns static descriptors for every plugin in the Dulcia Nitentia suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -838,6 +1063,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(ToneTintEffect),
         Box::new(SilverRetainEffect),
         Box::new(FilmScatterEffect),
+        Box::new(FocalTiltEffect),
     ]
 }
 
@@ -876,6 +1102,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(FilmScatterEffect)
+    ),
+    (
+        DULCIA_FOCAL_TILT,
+        c"br.com.bulldog.complements.dulcia_nitentia.focal_tilt",
+        1,
+        0,
+        || Box::new(FocalTiltEffect)
     ),
 );
 
@@ -1272,5 +1505,80 @@ mod tests {
             "crimson-amber tint: {mid:?}"
         );
         assert_eq!(out.get_pixel(0, 0).unwrap(), Rgba32F::TRANSPARENT);
+    }
+
+    #[test]
+    fn focal_tilt_keeps_focus_band_sharp_blurs_edges_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = FocalTiltEffect;
+        let mut id_params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_params, 0.0), None);
+        id_params.insert("blur_radius", ParamValue::Double(0.0));
+        assert_eq!(
+            effect.is_identity(&id_params, 0.0),
+            Some(IdentityClip::Source)
+        );
+        id_params.insert("saturation_boost", ParamValue::Double(0.25));
+        assert_eq!(effect.is_identity(&id_params, 0.0), None);
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(32, 32).unwrap();
+        // High-frequency vertical stripes: x even = white, x odd = black.
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                let v = if x % 2 == 0 { 1.0 } else { 0.0 };
+                src.set_pixel(x, y, Rgba32F::new(v, v, v, 1.0));
+            }
+        }
+
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        params.insert("focus_width", ParamValue::Double(0.12));
+        params.insert("falloff", ParamValue::Double(0.15));
+        params.insert("blur_radius", ParamValue::Double(0.12));
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 32, 32),
+            rod: RectD::new(0.0, 0.0, 32.0, 32.0),
+            color_space: ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+
+        // Center focus band (y = 16) preserves crisp alternating stripe contrast.
+        let center_diff =
+            (out.get_pixel(10, 16).unwrap().r - out.get_pixel(11, 16).unwrap().r).abs();
+        assert!(center_diff > 0.9, "center diff={center_diff}");
+        // Out-of-focus top (y = 30) and bottom (y = 1) blur stripes to mid-grey.
+        let top_diff = (out.get_pixel(10, 30).unwrap().r - out.get_pixel(11, 30).unwrap().r).abs();
+        let bot_diff = (out.get_pixel(10, 1).unwrap().r - out.get_pixel(11, 1).unwrap().r).abs();
+        assert!(
+            top_diff < 0.15 && bot_diff < 0.15,
+            "top={top_diff} bot={bot_diff}"
+        );
+
+        // Radial spot keeps center sharp while blurring far corner.
+        params.insert("mode", ParamValue::Choice(1));
+        effect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+        let spot_mid = (out.get_pixel(16, 16).unwrap().r - out.get_pixel(17, 16).unwrap().r).abs();
+        let corner = (out.get_pixel(2, 2).unwrap().r - out.get_pixel(3, 2).unwrap().r).abs();
+        assert!(
+            spot_mid > 0.9 && corner < 0.15,
+            "mid={spot_mid} corner={corner}"
+        );
     }
 }

@@ -212,7 +212,7 @@ impl EffectPlugin for PixelSmearEffect {
                 ParamDescriptor::double(
                     "angle",
                     "Angle",
-                    "Smear direction in degrees (0 = toward the right edge, 90 = toward the bottom)",
+                    "Smear direction in degrees (0 = toward the right edge, 90 = toward the top)",
                     0.0,
                     -180.0,
                     180.0,
@@ -416,7 +416,7 @@ mod tests {
             }
         }
 
-        // Downward: line at y = 1.5, rows 2..4 repeat the 1/2 blend.
+        // 90 deg: toward higher rows (up on screen, OFX rows are bottom-up); rows 2..4 repeat the 1/2 blend.
         let out = smear(&src, 0.5, 90.0);
         for x in 0..8 {
             assert_eq!(out.get_pixel(x, 0), src.get_pixel(x, 0));

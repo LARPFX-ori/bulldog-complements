@@ -14,7 +14,7 @@ use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
     BufferPool, ColorSpace, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin,
     IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs,
-    Rgba32F, normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32,
+    Rgba32F, normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32, sanitize_f32,
 };
 
 /// OpenFX identifier for the Continuus Soft Blur effect.
@@ -245,6 +245,212 @@ impl EffectPlugin for BrightnessMatteEffect {
     }
 }
 
+/// OpenFX identifier for the Continuus Color Matte effect.
+pub const COLOR_MATTE_ID: &str = "br.com.bulldog.complements.continuus.color_matte";
+
+const DEFAULT_KEY_COLOR: [f64; 4] = [0.0, 0.8, 0.15, 1.0];
+
+#[inline]
+fn linear_chromaticity(rgb: Rgba32F) -> [f32; 3] {
+    let r = rgb.r.max(0.0);
+    let g = rgb.g.max(0.0);
+    let b = rgb.b.max(0.0);
+    let sum = r + g + b;
+    if !sum.is_finite() || sum <= 1e-4 {
+        [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]
+    } else {
+        [r / sum, g / sum, b / sum]
+    }
+}
+
+/// Linear-light chromaticity color keyer with luminance-preserving spill suppression.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorMatte {
+    key_chrom: [f32; 3],
+    key_chroma_lin: [f32; 3],
+    key_chroma_norm2: f32,
+    tolerance: f32,
+    softness: f32,
+    despill: f32,
+    invert: bool,
+}
+
+impl ColorMatte {
+    /// Reads the color keyer configuration from effect parameters.
+    #[must_use]
+    pub fn from_params(params: &ParamSet) -> Self {
+        let [kr, kg, kb, _] = params.get_rgba("key_color", DEFAULT_KEY_COLOR);
+        let key_px = Rgba32F::new(kr, kg, kb, 1.0);
+        let key_chrom = linear_chromaticity(key_px);
+        let ky = key_px.luma_rec709();
+        let key_chroma_lin = [kr - ky, kg - ky, kb - ky];
+        let key_chroma_norm2 = key_chroma_lin[0] * key_chroma_lin[0]
+            + key_chroma_lin[1] * key_chroma_lin[1]
+            + key_chroma_lin[2] * key_chroma_lin[2];
+
+        Self {
+            key_chrom,
+            key_chroma_lin,
+            key_chroma_norm2,
+            tolerance: params.get_double("tolerance", 0.18, 0.0, 0.8) as f32,
+            softness: params.get_double("softness", 0.08, 0.0, 0.5) as f32,
+            despill: params.get_double("despill", 0.5, 0.0, 1.0) as f32,
+            invert: params.get_bool("invert", false),
+        }
+    }
+
+    /// Returns `true` when the configuration cannot modify any pixel.
+    #[must_use]
+    pub fn is_neutral(&self) -> bool {
+        self.tolerance <= 1e-6 && self.softness <= 1e-6 && self.despill <= 1e-6 && !self.invert
+    }
+
+    /// Keys and optionally despills one straight-alpha linear pixel.
+    #[inline]
+    #[must_use]
+    pub fn apply(&self, px: Rgba32F) -> Rgba32F {
+        let p = px.sanitized();
+        if p.a <= 1e-6 {
+            return Rgba32F::TRANSPARENT;
+        }
+        if self.is_neutral() {
+            return p;
+        }
+
+        let chrom = linear_chromaticity(p);
+        let dr_c = chrom[0] - self.key_chrom[0];
+        let dg_c = chrom[1] - self.key_chrom[1];
+        let db_c = chrom[2] - self.key_chrom[2];
+        // Scaled so distance between pure RGB primaries equals 1.0.
+        let dist = ((dr_c * dr_c + dg_c * dg_c + db_c * db_c) * 0.5).sqrt();
+
+        let keep = if self.softness <= 1e-6 {
+            if dist > self.tolerance { 1.0 } else { 0.0 }
+        } else {
+            let t = safe_clamp_f32((dist - self.tolerance) / self.softness, 0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let keep = if self.invert { 1.0 - keep } else { keep };
+        let out_a = p.a * keep;
+        if out_a <= 1e-6 {
+            return Rgba32F::TRANSPARENT;
+        }
+
+        let (mut r, mut g, mut b) = (p.r.max(0.0), p.g.max(0.0), p.b.max(0.0));
+        if self.despill > 1e-6 && self.key_chroma_norm2 > 1e-6 {
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let dr = r - luma;
+            let dg = g - luma;
+            let db = b - luma;
+            let [kr, kg, kb] = self.key_chroma_lin;
+            let proj = (dr * kr + dg * kg + db * kb) / self.key_chroma_norm2;
+            if proj.is_finite() && proj > 0.0 {
+                let amt = self.despill * proj;
+                r = sanitize_f32(r - amt * kr, 0.0).max(0.0);
+                g = sanitize_f32(g - amt * kg, 0.0).max(0.0);
+                b = sanitize_f32(b - amt * kb, 0.0).max(0.0);
+            }
+        }
+
+        Rgba32F::new(
+            sanitize_f32(r, 0.0).max(0.0),
+            sanitize_f32(g, 0.0).max(0.0),
+            sanitize_f32(b, 0.0).max(0.0),
+            safe_clamp_f32(out_a, 0.0, 1.0),
+        )
+    }
+}
+
+/// Color-screen matte extractor with soft edge roll-off and linear spill suppression.
+#[derive(Debug, Default)]
+pub struct ColorMatteEffect;
+
+impl EffectPlugin for ColorMatteEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: COLOR_MATTE_ID.to_owned(),
+            label: "Bulldog Color Matte".to_owned(),
+            grouping: "Bulldog Continuus".to_owned(),
+            description: "Linear-light chromaticity keying with adjustable range, soft matte edge, and luminance-preserving spill suppression.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::rgba(
+                    "key_color",
+                    "Key Color",
+                    "Backing screen color to make transparent",
+                    DEFAULT_KEY_COLOR,
+                ),
+                ParamDescriptor::double(
+                    "tolerance",
+                    "Tolerance",
+                    "Chroma distance within which pixels become fully transparent",
+                    0.18,
+                    0.0,
+                    0.8,
+                ),
+                ParamDescriptor::double(
+                    "softness",
+                    "Softness",
+                    "Width of the soft alpha ramp beyond the tolerance radius",
+                    0.08,
+                    0.0,
+                    0.5,
+                ),
+                ParamDescriptor::double(
+                    "despill",
+                    "Spill Suppression",
+                    "Strength of key-color cast removal on kept edges",
+                    0.5,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::boolean(
+                    "invert",
+                    "Invert",
+                    "Keep the selected color instead of removing it",
+                    false,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        ColorMatte::from_params(params)
+            .is_neutral()
+            .then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let keyer = ColorMatte::from_params(params);
+        let width = src.width();
+        output.resize_clear(width, src.height())?;
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            if let Some(s_row) = src_pixels.get(start..start + w_usize) {
+                for (s, o) in s_row.iter().zip(out_row.iter_mut()) {
+                    *o = keyer.apply(*s);
+                }
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Continuus suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -257,7 +463,11 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
 /// Instantiates every plugin in the Continuus suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
-    vec![Box::new(SoftBlurEffect), Box::new(BrightnessMatteEffect)]
+    vec![
+        Box::new(SoftBlurEffect),
+        Box::new(BrightnessMatteEffect),
+        Box::new(ColorMatteEffect),
+    ]
 }
 
 bulldog_ofx::register_ofx_suite!(
@@ -275,6 +485,13 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(BrightnessMatteEffect)
     ),
+    (
+        CONTINUUS_COLOR_MATTE,
+        c"br.com.bulldog.complements.continuus.color_matte",
+        1,
+        0,
+        || Box::new(ColorMatteEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -291,11 +508,12 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 2);
+        assert_eq!(ofx_plugin_count(), 3);
         assert!(!ofx_plugin(0).is_null());
         assert!(ofx_plugin(-1).is_null());
         assert!(!ofx_plugin(1).is_null());
-        assert!(ofx_plugin(2).is_null());
+        assert!(!ofx_plugin(2).is_null());
+        assert!(ofx_plugin(3).is_null());
     }
 
     #[test]
@@ -502,6 +720,72 @@ mod tests {
         );
         for c in [nan.r, nan.g, nan.b, nan.a] {
             assert!(c.is_finite(), "{nan:?}");
+        }
+    }
+
+    #[test]
+    fn color_matte_keys_green_screen_and_despills_without_shifting_skin() {
+        let mut params = ParamSet::defaults_from(&ColorMatteEffect.descriptor().params);
+        params.insert("key_color", ParamValue::Rgba([0.0, 1.0, 0.0, 1.0]));
+        params.insert("tolerance", ParamValue::Double(0.18));
+        params.insert("softness", ParamValue::Double(0.08));
+        params.insert("despill", ParamValue::Double(1.0));
+        let keyer = ColorMatte::from_params(&params);
+
+        // Pure green and darker shaded green are keyed out.
+        assert_eq!(
+            keyer.apply(Rgba32F::new(0.0, 1.0, 0.0, 1.0)),
+            Rgba32F::TRANSPARENT
+        );
+        assert_eq!(
+            keyer.apply(Rgba32F::new(0.02, 0.35, 0.03, 1.0)),
+            Rgba32F::TRANSPARENT
+        );
+
+        // Warm skin tone stays opaque and untouched by green despill.
+        let skin = Rgba32F::new(0.75, 0.35, 0.25, 1.0);
+        let kept_skin = keyer.apply(skin);
+        assert!((kept_skin.a - 1.0).abs() < 1e-6);
+        assert!((kept_skin.r - skin.r).abs() < 1e-6 && (kept_skin.g - skin.g).abs() < 1e-6);
+
+        // Greyish pixel with green spill is neutralized while keeping Rec.709 luma.
+        let spill = Rgba32F::new(0.3, 0.55, 0.3, 1.0);
+        let clean = keyer.apply(spill);
+        assert!((clean.a - 1.0).abs() < 1e-6);
+        assert!((clean.g - clean.r).abs() < 1e-4 && (clean.g - clean.b).abs() < 1e-4);
+        assert!((clean.luma_rec709() - spill.luma_rec709()).abs() < 1e-4);
+
+        // Invert keeps the green screen and drops skin.
+        params.insert("invert", ParamValue::Bool(true));
+        let inv = ColorMatte::from_params(&params);
+        assert!((inv.apply(Rgba32F::new(0.0, 1.0, 0.0, 1.0)).a - 1.0).abs() < 1e-6);
+        assert_eq!(inv.apply(skin), Rgba32F::TRANSPARENT);
+    }
+
+    #[test]
+    fn color_matte_identity_and_hostile_pixels() {
+        let mut params = ParamSet::defaults_from(&ColorMatteEffect.descriptor().params);
+        assert_eq!(ColorMatteEffect.is_identity(&params, 0.0), None);
+        params.insert("tolerance", ParamValue::Double(0.0));
+        params.insert("softness", ParamValue::Double(0.0));
+        params.insert("despill", ParamValue::Double(0.0));
+        assert_eq!(
+            ColorMatteEffect.is_identity(&params, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let active = ColorMatte::from_params(&ParamSet::defaults_from(
+            &ColorMatteEffect.descriptor().params,
+        ));
+        for px in [
+            Rgba32F::new(f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.0),
+            Rgba32F::new(f32::MAX, 0.5, 0.0, 1.0),
+            Rgba32F::new(0.0, 1.0, 0.0, 0.0),
+        ] {
+            let out = active.apply(px);
+            for c in [out.r, out.g, out.b, out.a] {
+                assert!(c.is_finite() && c >= 0.0, "{out:?}");
+            }
         }
     }
 }

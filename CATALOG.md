@@ -12,5 +12,6 @@ Todos os identificadores OpenFX seguem o prefixo `br.com.bulldog.complements.<su
 | **3D Transitions** | `BulldogTransitions3d.ofx.bundle` | `br.com.bulldog.complements.transitions_3d.cube_spin` | Bulldog 3D Cube Spin | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
 | **TrackerMan** | `BulldogTrackerMan.ofx.bundle` | `br.com.bulldog.complements.tracker_man.planar_transform` | Bulldog Planar Transform | Filter | Preserva | Sim (transformação neutra) | CPU (rayon) | Implementado |
 | **Glass Brokers** | `BulldogGlassBrokers.ofx.bundle` | `br.com.bulldog.complements.glass_brokers.facet_wipe` | Bulldog Facet Wipe 3D | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
+| **Glass Brokers** | `BulldogGlassBrokers.ofx.bundle` | `br.com.bulldog.complements.glass_brokers.pixel_smear` | Bulldog Pixel Smear | Filter | Preserva | Sim (`position=1`) | CPU (rayon) | Implementado |
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.signal_drift` | Bulldog Signal Drift | Filter | Preserva | Sim (`intensity=0`) | CPU (rayon) | Implementado |
 | **Particulae Legales** | `BulldogParticulaeLegales.ofx.bundle` | `br.com.bulldog.complements.particulae_legales.ambient_embers` | Bulldog Ambient Embers | Filter | Preserva | Sim (`density=0`) | CPU (rayon) | Implementado |

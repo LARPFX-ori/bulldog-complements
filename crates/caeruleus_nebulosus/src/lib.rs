@@ -850,6 +850,392 @@ impl EffectPlugin for InsetFrameEffect {
     }
 }
 
+/// OpenFX identifier for the Caeruleus Nebulosus Edge Stroke utility.
+pub const EDGE_STROKE_ID: &str = "br.com.bulldog.complements.caeruleus_nebulosus.edge_stroke";
+
+const STROKE_PLACEMENTS: [&str; 3] = ["Outside", "Inside", "Centered"];
+const DEFAULT_STROKE_COLOR: [f64; 4] = [1.0, 0.85, 0.2, 1.0];
+const EDT_INF: f32 = 1.0e12;
+
+/// Exact 1D Felzenszwalb-Huttenlocher squared Euclidean distance transform in `O(n)`.
+fn edt_1d(f: &[f32], out: &mut [f32]) {
+    let n = f.len().min(out.len());
+    if n == 0 {
+        return;
+    }
+    let mut v = vec![0usize; n];
+    let mut z = vec![0.0_f64; n + 1];
+    let mut k = 0usize;
+    let mut has_seed = false;
+
+    for (q, &fq) in f.iter().take(n).enumerate() {
+        if fq >= EDT_INF * 0.5 {
+            continue;
+        }
+        if !has_seed {
+            if let Some(slot) = v.get_mut(0) {
+                *slot = q;
+            }
+            if let Some(z0) = z.get_mut(0) {
+                *z0 = f64::NEG_INFINITY;
+            }
+            if let Some(z1) = z.get_mut(1) {
+                *z1 = f64::INFINITY;
+            }
+            k = 0;
+            has_seed = true;
+            continue;
+        }
+        let qf = q as f64;
+        loop {
+            let vk = v.get(k).copied().unwrap_or(0);
+            let fvk = f.get(vk).copied().unwrap_or(EDT_INF);
+            let vkf = vk as f64;
+            let denom = 2.0 * (qf - vkf);
+            if denom <= 0.0 {
+                break;
+            }
+            let s = ((f64::from(fq) + qf * qf) - (f64::from(fvk) + vkf * vkf)) / denom;
+            let zk = z.get(k).copied().unwrap_or(f64::NEG_INFINITY);
+            if s <= zk {
+                if k == 0 {
+                    if let Some(slot) = v.get_mut(0) {
+                        *slot = q;
+                    }
+                    if let Some(z1) = z.get_mut(1) {
+                        *z1 = f64::INFINITY;
+                    }
+                    break;
+                }
+                k -= 1;
+            } else {
+                k += 1;
+                if let Some(slot) = v.get_mut(k) {
+                    *slot = q;
+                }
+                if let Some(slot) = z.get_mut(k) {
+                    *slot = s;
+                }
+                if let Some(slot) = z.get_mut(k + 1) {
+                    *slot = f64::INFINITY;
+                }
+                break;
+            }
+        }
+    }
+
+    if !has_seed {
+        for slot in out.iter_mut().take(n) {
+            *slot = EDT_INF;
+        }
+        return;
+    }
+
+    let mut cur = 0usize;
+    for (q, dst) in out.iter_mut().take(n).enumerate() {
+        let qf = q as f64;
+        while z.get(cur + 1).copied().unwrap_or(f64::INFINITY) < qf {
+            cur += 1;
+        }
+        let vk = v.get(cur).copied().unwrap_or(0);
+        let fvk = f.get(vk).copied().unwrap_or(EDT_INF);
+        let d = qf - vk as f64;
+        *dst = (d * d + f64::from(fvk)) as f32;
+    }
+}
+
+/// Resolution-independent alpha silhouette contour stroke using an exact 2D Euclidean
+/// distance transform (`O(W * H)` independent of thickness) with RoD/RoI expansion.
+#[derive(Debug, Default)]
+pub struct EdgeStrokeEffect;
+
+impl EdgeStrokeEffect {
+    fn stroke_padding(rect: RectD, params: &ParamSet) -> f64 {
+        let width_norm = params.get_double("width", 0.015, 0.0, 0.15);
+        let opacity = params.get_double("opacity", 1.0, 0.0, 1.0);
+        let stroke_only = params.get_bool("stroke_only", false);
+        let placement = params.get_choice("placement", 0, STROKE_PLACEMENTS.len());
+        if placement == 1 || ((width_norm <= 1e-6 || opacity <= 1e-6) && !stroke_only) {
+            return 0.0;
+        }
+        let soft_norm = params.get_double("softness", 0.002, 0.0, 0.05);
+        let ref_dim = rect.width().min(rect.height()).max(1.0);
+        let mult = if placement == 2 { 0.5 } else { 1.0 };
+        (width_norm * mult + soft_norm) * ref_dim + 2.0
+    }
+}
+
+impl EffectPlugin for EdgeStrokeEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: EDGE_STROKE_ID.to_owned(),
+            label: "Bulldog Edge Stroke".to_owned(),
+            grouping: "Bulldog Caeruleus Nebulosus".to_owned(),
+            description: "Exact Euclidean alpha-contour stroke supporting outside, inside, and centered placement with smooth anti-aliasing.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::choice(
+                    "placement",
+                    "Placement",
+                    "Where the contour sits relative to the source alpha silhouette",
+                    0,
+                    &STROKE_PLACEMENTS,
+                ),
+                ParamDescriptor::double(
+                    "width",
+                    "Stroke Width",
+                    "Stroke thickness normalized to the shorter frame dimension (0 = off)",
+                    0.015,
+                    0.0,
+                    0.15,
+                ),
+                ParamDescriptor::double(
+                    "softness",
+                    "Edge Softness",
+                    "Smooth feather width along the contour edge",
+                    0.002,
+                    0.0,
+                    0.05,
+                ),
+                ParamDescriptor::rgba(
+                    "color",
+                    "Stroke Color",
+                    "Linear color of the generated alpha contour",
+                    DEFAULT_STROKE_COLOR,
+                ),
+                ParamDescriptor::double(
+                    "opacity",
+                    "Opacity",
+                    "Stroke opacity multiplier (0 = off)",
+                    1.0,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::boolean(
+                    "stroke_only",
+                    "Stroke Only",
+                    "Output only the generated contour without compositing the source interior",
+                    false,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let width_norm = params.get_double("width", 0.015, 0.0, 0.15);
+        let opacity = params.get_double("opacity", 1.0, 0.0, 1.0);
+        let stroke_only = params.get_bool("stroke_only", false);
+        ((width_norm <= 1e-6 || opacity <= 1e-6) && !stroke_only).then_some(IdentityClip::Source)
+    }
+
+    fn region_of_definition(&self, src_rod: RectD, params: &ParamSet, _frame_time: f64) -> RectD {
+        let pad = Self::stroke_padding(src_rod, params);
+        src_rod.expand(pad, pad)
+    }
+
+    fn regions_of_interest(
+        &self,
+        render_window: RectD,
+        params: &ParamSet,
+        _frame_time: f64,
+    ) -> RectD {
+        let pad = Self::stroke_padding(render_window, params);
+        render_window.expand(pad, pad)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let placement = params.get_choice("placement", 0, STROKE_PLACEMENTS.len());
+        let width_norm = params.get_double("width", 0.015, 0.0, 0.15) as f32;
+        let soft_norm = params.get_double("softness", 0.002, 0.0, 0.05) as f32;
+        let [cr, cg, cb, ca] = params.get_rgba("color", DEFAULT_STROKE_COLOR);
+        let opacity = params.get_double("opacity", 1.0, 0.0, 1.0) as f32 * ca;
+        let stroke_only = params.get_bool("stroke_only", false);
+
+        if (width_norm <= 1e-6 || opacity <= 1e-6) && !stroke_only {
+            return output.copy_from(src);
+        }
+
+        let width = src.width();
+        let height = src.height();
+        let min_dim = (width.min(height) as f32).max(1.0);
+        let stroke_px = width_norm * min_dim;
+        let aa = (soft_norm * min_dim).max(0.75);
+
+        // Pass 1: horizontal 1D EDT per row (outside in `.r`, inside in `.g`).
+        let mut pass1 = pool.acquire(width, height)?;
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+        let h_usize = height as usize;
+
+        let p1_res = render_rows_parallel(&mut pass1, ctx.abort, |y, dst_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            let mut f_out = vec![EDT_INF; w_usize];
+            let mut f_in = vec![EDT_INF; w_usize];
+            for (x, s) in s_row.iter().enumerate() {
+                if s.a >= 0.5 {
+                    if let Some(slot) = f_out.get_mut(x) {
+                        *slot = 0.0;
+                    }
+                } else if let Some(slot) = f_in.get_mut(x) {
+                    *slot = 0.0;
+                }
+            }
+            let mut d_out = vec![EDT_INF; w_usize];
+            let mut d_in = vec![EDT_INF; w_usize];
+            edt_1d(&f_out, &mut d_out);
+            edt_1d(&f_in, &mut d_in);
+            for (x, slot) in dst_row.iter_mut().enumerate() {
+                *slot = Rgba32F::new(
+                    d_out.get(x).copied().unwrap_or(EDT_INF),
+                    d_in.get(x).copied().unwrap_or(EDT_INF),
+                    0.0,
+                    1.0,
+                );
+            }
+        });
+        if let Err(err) = p1_res {
+            pool.release(pass1);
+            return Err(err);
+        }
+
+        // Pass 2: transpose into (height x width) and run vertical 1D EDT per column in parallel.
+        let mut edt_t = pool.acquire(height, width)?;
+        let p1_pixels = pass1.pixels();
+        let p2_res = render_rows_parallel(&mut edt_t, ctx.abort, |x_col, dst_col| {
+            let x = x_col as usize;
+            let mut f_out = vec![EDT_INF; h_usize];
+            let mut f_in = vec![EDT_INF; h_usize];
+            for y in 0..h_usize {
+                if let Some(p) = p1_pixels.get(y.saturating_mul(w_usize).saturating_add(x)) {
+                    if let Some(slot) = f_out.get_mut(y) {
+                        *slot = p.r;
+                    }
+                    if let Some(slot) = f_in.get_mut(y) {
+                        *slot = p.g;
+                    }
+                }
+            }
+            let mut d_out = vec![EDT_INF; h_usize];
+            let mut d_in = vec![EDT_INF; h_usize];
+            edt_1d(&f_out, &mut d_out);
+            edt_1d(&f_in, &mut d_in);
+            for (y, slot) in dst_col.iter_mut().enumerate() {
+                *slot = Rgba32F::new(
+                    d_out.get(y).copied().unwrap_or(EDT_INF),
+                    d_in.get(y).copied().unwrap_or(EDT_INF),
+                    0.0,
+                    1.0,
+                );
+            }
+        });
+        pool.release(pass1);
+        if let Err(err) = p2_res {
+            pool.release(edt_t);
+            return Err(err);
+        }
+
+        output.resize_clear(width, height)?;
+        let edt_pixels = edt_t.pixels();
+        let stroke_rgb = Rgba32F::new(cr.max(0.0), cg.max(0.0), cb.max(0.0), 1.0);
+
+        let comp_res = render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            let y_u = y as usize;
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let d_pair = edt_pixels
+                    .get(x.saturating_mul(h_usize).saturating_add(y_u))
+                    .copied()
+                    .unwrap_or(Rgba32F::new(EDT_INF, EDT_INF, 0.0, 1.0));
+                let signed_d = if d_pair.r > 0.0 {
+                    d_pair.r.sqrt() - 0.5
+                } else {
+                    -(d_pair.g.sqrt() - 0.5)
+                };
+
+                *o = match placement {
+                    1 => {
+                        // Inside stroke clipped by source alpha
+                        let cov = smooth_edge(-stroke_px - aa, -stroke_px + aa, signed_d) * s.a;
+                        let sa = safe_clamp_f32(cov * opacity, 0.0, 1.0);
+                        if stroke_only {
+                            if sa <= 1e-6 {
+                                Rgba32F::TRANSPARENT
+                            } else {
+                                Rgba32F::new(stroke_rgb.r, stroke_rgb.g, stroke_rgb.b, sa)
+                            }
+                        } else if sa <= 1e-6 || s.a <= 1e-6 {
+                            *s
+                        } else {
+                            let blend = safe_clamp_f32(sa / s.a, 0.0, 1.0);
+                            Rgba32F::new(
+                                s.r + (stroke_rgb.r - s.r) * blend,
+                                s.g + (stroke_rgb.g - s.g) * blend,
+                                s.b + (stroke_rgb.b - s.b) * blend,
+                                s.a,
+                            )
+                        }
+                    }
+                    2 => {
+                        // Centered stroke straddling the alpha boundary
+                        let half = 0.5 * stroke_px;
+                        let cov = smooth_edge(half + aa, half - aa, signed_d.abs());
+                        let sa = safe_clamp_f32(cov * opacity, 0.0, 1.0);
+                        let stroke_px = if sa <= 1e-6 {
+                            Rgba32F::TRANSPARENT
+                        } else {
+                            Rgba32F::new(stroke_rgb.r, stroke_rgb.g, stroke_rgb.b, sa)
+                        };
+                        if stroke_only {
+                            stroke_px
+                        } else {
+                            stroke_px.over(*s)
+                        }
+                    }
+                    _ => {
+                        // Outside stroke behind the foreground silhouette
+                        let cov = smooth_edge(stroke_px + aa, stroke_px - aa, signed_d);
+                        let sa = safe_clamp_f32(
+                            cov * opacity * if stroke_only { 1.0 - s.a } else { 1.0 },
+                            0.0,
+                            1.0,
+                        );
+                        let stroke_px = if sa <= 1e-6 {
+                            Rgba32F::TRANSPARENT
+                        } else {
+                            Rgba32F::new(stroke_rgb.r, stroke_rgb.g, stroke_rgb.b, sa)
+                        };
+                        if stroke_only {
+                            stroke_px
+                        } else {
+                            s.over(stroke_px)
+                        }
+                    }
+                };
+            }
+        });
+        pool.release(edt_t);
+        comp_res
+    }
+}
+
 /// Returns static descriptors for every plugin in the Caeruleus Nebulosus suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -867,6 +1253,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(ShapeMatteEffect),
         Box::new(DropCastEffect),
         Box::new(InsetFrameEffect),
+        Box::new(EdgeStrokeEffect),
     ]
 }
 
@@ -898,6 +1285,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(InsetFrameEffect)
+    ),
+    (
+        CAERULEUS_EDGE_STROKE,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.edge_stroke",
+        1,
+        0,
+        || Box::new(EdgeStrokeEffect)
     ),
 );
 
@@ -1108,5 +1502,76 @@ mod tests {
         assert_eq!(out.get_pixel(1, 38).unwrap(), Rgba32F::TRANSPARENT);
         let sh_px = out.get_pixel(20, 6).unwrap();
         assert!(sh_px.a > 0.05 && sh_px.r < 0.05, "{sh_px:?}");
+    }
+
+    #[test]
+    fn edge_stroke_draws_euclidean_outside_and_inside_contours_and_expands_rod() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = EdgeStrokeEffect;
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&params, 0.0), None);
+        let rod_out = effect.region_of_definition(RectD::new(0.0, 0.0, 100.0, 100.0), &params, 0.0);
+        assert!(rod_out.x1 < 0.0 && rod_out.x2 > 100.0);
+
+        let mut inside_p = params.clone();
+        inside_p.insert("placement", ParamValue::Choice(1));
+        let rod_in =
+            effect.region_of_definition(RectD::new(0.0, 0.0, 100.0, 100.0), &inside_p, 0.0);
+        assert!((rod_in.x1 - 0.0).abs() < 1e-6 && (rod_in.x2 - 100.0).abs() < 1e-6);
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(48, 48).unwrap();
+        src.pixels_mut().fill(Rgba32F::TRANSPARENT);
+        for y in 20..=28u32 {
+            for x in 20..=28u32 {
+                src.set_pixel(x, y, Rgba32F::WHITE);
+            }
+        }
+
+        // Outside red stroke of ~5.76 px around the 9x9 white square.
+        params.insert("width", ParamValue::Double(0.12));
+        params.insert("softness", ParamValue::Double(0.0));
+        params.insert("color", ParamValue::Rgba([1.0, 0.0, 0.0, 1.0]));
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 48, 48),
+            rod: RectD::new(0.0, 0.0, 48.0, 48.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+
+        // Interior stays white; 3px outside edge is red; diagonal corner at (5,5) (~6.57 px)
+        // stays clear (true circular Euclidean join, not square box dilation).
+        assert!(out.get_pixel(24, 24).unwrap().g > 0.95);
+        let side = out.get_pixel(31, 24).unwrap();
+        assert!(side.r > 0.9 && side.g < 0.05 && side.a > 0.9, "{side:?}");
+        assert!(out.get_pixel(33, 33).unwrap().a < 0.1);
+
+        // Inside placement colors inner border red while keeping outside transparent.
+        params.insert("placement", ParamValue::Choice(1));
+        params.insert("width", ParamValue::Double(0.05));
+        effect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+        assert!(out.get_pixel(20, 24).unwrap().r > 0.8 && out.get_pixel(20, 24).unwrap().g < 0.2);
+        assert_eq!(out.get_pixel(31, 24).unwrap(), Rgba32F::TRANSPARENT);
+
+        // Identity when width == 0 and stroke_only == false.
+        params.insert("width", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&params, 0.0), Some(IdentityClip::Source));
     }
 }

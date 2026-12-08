@@ -10,14 +10,14 @@ Coleção open-source de plug-ins nativos **OpenFX (OFX 1.4)** de efeitos visuai
 - **Desempenho em Qualquer Hardware:** Paralelismo seguro por linhas com `rayon`, pool de buffers reutilizáveis por instância, cancelamento cooperativo (`OfxAbort`) e arquitetura pronta para aceleração GPU com fallback obrigatório em CPU.
 - **Um `.ofx.bundle` por Suíte:** Identificadores OpenFX sob o namespace `br.com.bulldog.complements.*`.
 
-## Suítes da Coleção (46 Plug-ins OpenFX 1.4)
+## Suítes da Coleção (47 Plug-ins OpenFX 1.4)
 
-A coleção conta atualmente com **46 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
+A coleção conta atualmente com **47 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
 
 | Suíte | Crate | Bundle OpenFX | Plug-ins | Domínio |
 | --- | --- | --- | :-: | --- |
 | **Continuus** | `continuus` | `BulldogContinuus.ofx.bundle` | 5 | Acabamento, desfoque, estilização, distorção, restauração e compositing multiuso |
-| **Sapphirus** | `sapphirus` | `BulldogSapphirus.ofx.bundle` | 5 | Óptica de precisão, glows HDR, lens flares procedurais, aberração cromática e luz volumétrica |
+| **Sapphirus** | `sapphirus` | `BulldogSapphirus.ofx.bundle` | 6 | Óptica de precisão, glows HDR, lens flares procedurais, aberração cromática e luz volumétrica |
 | **Dulcia Nitentia** | `dulcia_nitentia` | `BulldogDulciaNitentia.ofx.bundle` | 8 | Color grading, emulação de película, curvas tonais, halation, vinhetas ópticas e grão físico |
 | **Caeruleus Nebulosus** | `caeruleus_nebulosus` | `BulldogCaeruleusNebulosus.ofx.bundle` | 5 | Utilitários de produção, mattes/enquadramento, títulos, PiP e ajustes rápidos |
 | **3D Transitions** | `transitions_3d` | `BulldogTransitions3d.ofx.bundle` | 4 | Transições espaciais e geométricas 3D em perspectiva (`OfxImageEffectContextTransition`) |

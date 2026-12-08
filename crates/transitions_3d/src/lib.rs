@@ -946,6 +946,259 @@ impl EffectPlugin for PageLiftTransition {
     }
 }
 
+/// OpenFX identifier for the 3D Transitions Fold Accordion transition.
+pub const FOLD_ACCORDION_ID: &str = "br.com.bulldog.complements.transitions_3d.fold_accordion";
+
+const ACCORDION_ORIENTATIONS: [&str; 2] = ["Horizontal Fold", "Vertical Fold"];
+const ACCORDION_MODES: [&str; 2] = ["Push Accordion", "Collapse Reveal"];
+
+/// Helper pushing `folds` hinged mountain-and-valley quads spanning `[start_pos, end_pos]`
+/// along either X (horizontal) or Y (vertical).
+#[allow(clippy::too_many_arguments)]
+fn push_accordion_strip(
+    out: &mut Vec<Quad3D>,
+    folds: u32,
+    horizontal: bool,
+    start_pos: f32,
+    end_pos: f32,
+    source: ClipSource,
+    lighting: f32,
+) {
+    let span = (end_pos - start_pos).abs();
+    if span <= 1e-4 {
+        return;
+    }
+    let cos_t = safe_clamp_f32(span * 0.5, 0.0, 1.0);
+    let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
+    let inv_n = 1.0 / folds as f32;
+    let panel_flat = 2.0 * inv_n;
+    let step = (end_pos - start_pos) * inv_n;
+    let depth = panel_flat * sin_t;
+
+    for i in 0..folds {
+        let a_uv = i as f32 * inv_n;
+        let b_uv = (i + 1) as f32 * inv_n;
+        let p0_coord = start_pos + i as f32 * step;
+        let p1_coord = start_pos + (i + 1) as f32 * step;
+        let z0 = if i % 2 == 0 { 0.0 } else { -depth };
+        let z1 = if (i + 1) % 2 == 0 { 0.0 } else { -depth };
+
+        let (center, u_axis, v_axis, uv_rect) = if horizontal {
+            let p0 = Vec3::new(p0_coord, 0.0, z0);
+            let p1 = Vec3::new(p1_coord, 0.0, z1);
+            let center = Vec3::new(0.5 * (p0.x + p1.x), 0.0, 0.5 * (p0.z + p1.z));
+            let u_axis = Vec3::new(0.5 * (p1.x - p0.x), 0.0, 0.5 * (p1.z - p0.z));
+            let v_axis = Vec3::new(0.0, 1.0, 0.0);
+            (center, u_axis, v_axis, [a_uv, 0.0, b_uv, 1.0])
+        } else {
+            let p0 = Vec3::new(0.0, p0_coord, z0);
+            let p1 = Vec3::new(0.0, p1_coord, z1);
+            let center = Vec3::new(0.0, 0.5 * (p0.y + p1.y), 0.5 * (p0.z + p1.z));
+            let u_axis = Vec3::new(1.0, 0.0, 0.0);
+            let v_axis = Vec3::new(0.0, 0.5 * (p1.y - p0.y), 0.5 * (p1.z - p0.z));
+            (center, u_axis, v_axis, [0.0, a_uv, 1.0, b_uv])
+        };
+
+        let mut normal = u_axis.cross(v_axis).normalized();
+        if normal.z < 0.0 {
+            normal = Vec3::new(-normal.x, -normal.y, -normal.z);
+        }
+        let shade = directional_shade(normal, lighting);
+        out.push(Quad3D::sub_rect(
+            center, u_axis, v_axis, normal, uv_rect, source, shade,
+        ));
+    }
+}
+
+/// Perspective 3D accordion folding transition dividing clips into N alternating
+/// mountain-and-valley hinged panels with directional Lambert shading.
+#[derive(Debug, Default)]
+pub struct FoldAccordionTransition;
+
+impl EffectPlugin for FoldAccordionTransition {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: FOLD_ACCORDION_ID.to_owned(),
+            label: "Bulldog Fold Accordion".to_owned(),
+            grouping: "Bulldog 3D Transitions".to_owned(),
+            description: "Perspective 3D accordion folding transition with alternating mountain-and-valley panels and Lambert shading.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Transition,
+            params: vec![
+                ParamDescriptor::double(
+                    "Transition",
+                    "Transition",
+                    "Normalized transition progress from SourceFrom (0.0) to SourceTo (1.0)",
+                    0.0,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::int(
+                    "folds",
+                    "Fold Panels",
+                    "Number of hinged accordion panels across the frame",
+                    6,
+                    2,
+                    16,
+                ),
+                ParamDescriptor::choice(
+                    "orientation",
+                    "Orientation",
+                    "Fold horizontally across width or vertically across height",
+                    0,
+                    &ACCORDION_ORIENTATIONS,
+                ),
+                ParamDescriptor::choice(
+                    "mode",
+                    "Fold Mode",
+                    "Push Accordion unfolds incoming clip alongside outgoing; Collapse Reveal uncovers flat incoming clip",
+                    0,
+                    &ACCORDION_MODES,
+                ),
+                ParamDescriptor::boolean(
+                    "reverse",
+                    "Reverse Direction",
+                    "Reverses the edge toward which the outgoing clip folds",
+                    false,
+                ),
+                ParamDescriptor::double(
+                    "perspective",
+                    "Perspective",
+                    "Camera perspective strength",
+                    0.55,
+                    0.1,
+                    1.5,
+                ),
+                ParamDescriptor::double(
+                    "lighting",
+                    "Shading",
+                    "Directional Lambert shading contrast on folded faces",
+                    0.45,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let progress = params.get_double("Transition", 0.0, 0.0, 1.0);
+        if progress <= 1e-6 {
+            Some(IdentityClip::SourceFrom)
+        } else if progress >= 1.0 - 1e-6 {
+            Some(IdentityClip::SourceTo)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(from_img) = inputs.source_from else {
+            return Err(CoreError::MissingInputClip("SourceFrom"));
+        };
+        let Some(to_img) = inputs.source_to else {
+            return Err(CoreError::MissingInputClip("SourceTo"));
+        };
+
+        let progress = params.get_double("Transition", 0.0, 0.0, 1.0) as f32;
+        if progress <= 1e-6 {
+            return output.copy_from(from_img);
+        }
+        if progress >= 1.0 - 1e-6 {
+            return output.copy_from(to_img);
+        }
+
+        let folds = params.get_int("folds", 6, 2, 16) as u32;
+        let horizontal = params.get_choice("orientation", 0, ACCORDION_ORIENTATIONS.len()) == 0;
+        let collapse_reveal = params.get_choice("mode", 0, ACCORDION_MODES.len()) == 1;
+        let reverse = params.get_bool("reverse", false);
+        let perspective = params.get_double("perspective", 0.55, 0.1, 1.5) as f32;
+        let lighting = params.get_double("lighting", 0.45, 0.0, 1.0) as f32;
+
+        let eased = smoothstep_cubic(progress);
+        let mut quads = Vec::with_capacity((folds * 2 + 1) as usize);
+
+        if collapse_reveal {
+            // Flat incoming clip sits behind the deepest accordion valley hinge.
+            let back_z = -(2.0 / folds as f32) - 0.05;
+            quads.push(Quad3D::full_frame(
+                Vec3::new(0.0, 0.0, back_z),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                ClipSource::To,
+                1.0,
+            ));
+            let (from_start, from_end) = if reverse {
+                (-1.0 + 2.0 * eased, 1.0)
+            } else {
+                (-1.0, 1.0 - 2.0 * eased)
+            };
+            push_accordion_strip(
+                &mut quads,
+                folds,
+                horizontal,
+                from_start,
+                from_end,
+                ClipSource::From,
+                lighting,
+            );
+        } else if reverse {
+            let seam = -1.0 + 2.0 * eased;
+            push_accordion_strip(
+                &mut quads,
+                folds,
+                horizontal,
+                -1.0,
+                seam,
+                ClipSource::To,
+                lighting,
+            );
+            push_accordion_strip(
+                &mut quads,
+                folds,
+                horizontal,
+                seam,
+                1.0,
+                ClipSource::From,
+                lighting,
+            );
+        } else {
+            let seam = 1.0 - 2.0 * eased;
+            push_accordion_strip(
+                &mut quads,
+                folds,
+                horizontal,
+                -1.0,
+                seam,
+                ClipSource::From,
+                lighting,
+            );
+            push_accordion_strip(
+                &mut quads,
+                folds,
+                horizontal,
+                seam,
+                1.0,
+                ClipSource::To,
+                lighting,
+            );
+        }
+
+        let cam = PinholeCamera::from_perspective(perspective, 0.0);
+        output.resize_clear(from_img.width(), from_img.height())?;
+        render_quads(&quads, cam, from_img, to_img, output, ctx.abort)
+    }
+}
+
 /// Returns static descriptors for every plugin in the 3D Transitions suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -964,6 +1217,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(TileCascadeTransition),
         Box::new(SlatTurnTransition),
         Box::new(PageLiftTransition),
+        Box::new(FoldAccordionTransition),
     ]
 }
 
@@ -1002,6 +1256,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(PageLiftTransition)
+    ),
+    (
+        TRANSITIONS_3D_FOLD_ACCORDION,
+        c"br.com.bulldog.complements.transitions_3d.fold_accordion",
+        1,
+        0,
+        || Box::new(FoldAccordionTransition)
     ),
 );
 
@@ -1393,5 +1654,72 @@ mod tests {
             sum_blue(&out_shadow) < sum_blue(&out_no_shadow) - 0.1,
             "cast shadow should darken revealed incoming clip"
         );
+    }
+
+    #[test]
+    fn fold_accordion_folds_both_modes_and_orientations_and_respects_endpoints() {
+        use bulldog_core::{BackendKind, NeverAbort, RectD, RectI, Rgba32F};
+
+        let effect = FoldAccordionTransition;
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(
+            effect.is_identity(&params, 0.0),
+            Some(IdentityClip::SourceFrom)
+        );
+        params.insert("Transition", ParamValue::Double(1.0));
+        assert_eq!(
+            effect.is_identity(&params, 0.0),
+            Some(IdentityClip::SourceTo)
+        );
+
+        let (w, h) = (32u32, 24u32);
+        let mut pool = BufferPool::new();
+        let mut from = pool.acquire(w, h).unwrap();
+        let mut to = pool.acquire(w, h).unwrap();
+        from.pixels_mut().fill(Rgba32F::new(0.95, 0.1, 0.1, 1.0));
+        to.pixels_mut().fill(Rgba32F::new(0.1, 0.2, 0.95, 1.0));
+
+        let ctx = RenderContext {
+            frame_time: 5.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, w as i32, h as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(w), f64::from(h)),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: None,
+            source_from: Some(&from),
+            source_to: Some(&to),
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+
+        // Horizontal Push Accordion at midpoint: left half shows folded red, right half folded blue.
+        params.insert("Transition", ParamValue::Double(0.5));
+        params.insert("orientation", ParamValue::Choice(0));
+        params.insert("mode", ParamValue::Choice(0));
+        effect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+        let left = out.get_pixel(4, h / 2).unwrap();
+        let right = out.get_pixel(w - 5, h / 2).unwrap();
+        assert!(left.r > left.b, "left should show outgoing red: {left:?}");
+        assert!(
+            right.b > right.r,
+            "right should show incoming blue: {right:?}"
+        );
+
+        // Vertical Collapse Reveal at midpoint: bottom shows outgoing red, top reveals incoming blue.
+        params.insert("orientation", ParamValue::Choice(1));
+        params.insert("mode", ParamValue::Choice(1));
+        effect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+        let bot = out.get_pixel(w / 2, 3).unwrap();
+        let top = out.get_pixel(w / 2, h - 4).unwrap();
+        assert!(bot.r > bot.b, "bottom should show outgoing red: {bot:?}");
+        assert!(top.b > top.r, "top should reveal incoming blue: {top:?}");
     }
 }

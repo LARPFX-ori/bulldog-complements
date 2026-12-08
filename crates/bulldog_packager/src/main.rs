@@ -205,7 +205,11 @@ fn run_package(args: &[String]) -> Result<(), String> {
     run_validate_catalog()?;
 
     let (arch_dir, lib_prefix, lib_ext) = platform_ofx_layout()?;
-    let target_dir = Path::new("target").join(&profile);
+    let target_root = env::var_os("CARGO_TARGET_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target"));
+    let target_dir = target_root.join(&profile);
 
     fs::create_dir_all(&out_dir).map_err(|e| {
         format!(

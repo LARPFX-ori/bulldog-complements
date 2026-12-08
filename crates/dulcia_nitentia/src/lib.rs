@@ -1301,6 +1301,319 @@ impl EffectPlugin for HueIsolateEffect {
     }
 }
 
+/// OpenFX identifier for the Dulcia Nitentia Bilateral Smooth effect.
+pub const BILATERAL_SMOOTH_ID: &str = "br.com.bulldog.complements.dulcia_nitentia.bilateral_smooth";
+
+const MAX_BILATERAL_TAPS: usize = 8;
+
+#[inline]
+fn perceptual_ycbcr(px: Rgba32F) -> (f32, f32, f32) {
+    let r = px.r.max(0.0);
+    let g = px.g.max(0.0);
+    let b = px.b.max(0.0);
+    let enc = Rgba32F::new(r.min(1.0), g.min(1.0), b.min(1.0), px.a).from_linear(ColorSpace::Srgb);
+    let er = enc.r + 0.25 * (r - 1.0).max(0.0).ln_1p();
+    let eg = enc.g + 0.25 * (g - 1.0).max(0.0).ln_1p();
+    let eb = enc.b + 0.25 * (b - 1.0).max(0.0).ln_1p();
+    let y = 0.2126 * er + 0.7152 * eg + 0.0722 * eb;
+    (y, eb - y, er - y)
+}
+
+#[inline]
+fn bilateral_range_weight(
+    center: (f32, f32, f32),
+    sample: (f32, f32, f32),
+    inv_chroma: f32,
+    inv_two_sigma_r2: f32,
+) -> f32 {
+    let dy = sample.0 - center.0;
+    let dcb = (sample.1 - center.1) * inv_chroma;
+    let dcr = (sample.2 - center.2) * inv_chroma;
+    let dist_sq = dy * dy + 0.5 * (dcb * dcb + dcr * dcr);
+    (-dist_sq * inv_two_sigma_r2).exp()
+}
+
+#[inline]
+fn skin_tone_mask(px: Rgba32F) -> f32 {
+    let enc = Rgba32F::new(
+        safe_clamp_f32(px.r, 0.0, 1.0),
+        safe_clamp_f32(px.g, 0.0, 1.0),
+        safe_clamp_f32(px.b, 0.0, 1.0),
+        px.a,
+    )
+    .from_linear(ColorSpace::Srgb);
+    let (h, s, v) = rgb_to_hsv(enc.r, enc.g, enc.b);
+    let raw_dh = (h - 22.0).rem_euclid(360.0);
+    let dh = raw_dh.min(360.0 - raw_dh);
+    let ht = safe_clamp_f32((dh - 24.0) / 16.0, 0.0, 1.0);
+    let hue_w = 1.0 - ht * ht * (3.0 - 2.0 * ht);
+    let st_lo = safe_clamp_f32((s - 0.06) / 0.10, 0.0, 1.0);
+    let sat_lo = st_lo * st_lo * (3.0 - 2.0 * st_lo);
+    let st_hi = safe_clamp_f32((s - 0.72) / 0.20, 0.0, 1.0);
+    let sat_hi = 1.0 - st_hi * st_hi * (3.0 - 2.0 * st_hi);
+    let vt = safe_clamp_f32((v - 0.08) / 0.10, 0.0, 1.0);
+    let val_w = vt * vt * (3.0 - 2.0 * vt);
+    hue_w * sat_lo * sat_hi * val_w
+}
+
+fn bilateral_tap_table(radius_px: u32) -> (usize, [(i32, f32); MAX_BILATERAL_TAPS]) {
+    let half_taps = (radius_px as usize).clamp(1, MAX_BILATERAL_TAPS);
+    let radius_f = radius_px as f32;
+    let sigma_s = (radius_f * 0.65).max(0.85);
+    let inv_two_sigma_s2 = safe_div_f32(0.5, sigma_s * sigma_s, 0.5);
+    let extra = (radius_f - half_taps as f32).max(0.0);
+    let denom = half_taps.saturating_sub(1).max(1) as f32;
+
+    let mut taps = [(0_i32, 0.0_f32); MAX_BILATERAL_TAPS];
+    let mut prev_off = 0_i32;
+    for (idx, slot) in taps.iter_mut().take(half_taps).enumerate() {
+        let k = (idx + 1) as f32;
+        let frac = (idx as f32) / denom;
+        let raw_off = (k + extra * frac * frac).round() as i32;
+        let off = raw_off.max(prev_off + 1);
+        let span = (off - prev_off) as f32;
+        let d = off as f32;
+        *slot = (off, (-d * d * inv_two_sigma_s2).exp() * span);
+        prev_off = off;
+    }
+    (half_taps, taps)
+}
+
+/// Edge-preserving separable bilateral spatial denoiser and optional warm skin-tone smoother.
+#[derive(Debug, Default)]
+pub struct BilateralSmoothEffect;
+
+impl EffectPlugin for BilateralSmoothEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: BILATERAL_SMOOTH_ID.to_owned(),
+            label: "Bulldog Bilateral Smooth".to_owned(),
+            grouping: "Bulldog Dulcia Nitentia".to_owned(),
+            description: "Edge-preserving separable bilateral spatial denoiser with separate chrominance smoothing and optional warm skin-tone targeting.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "radius",
+                    "Radius",
+                    "Spatial smoothing radius normalized to the shorter frame dimension",
+                    0.006,
+                    0.0,
+                    0.04,
+                ),
+                ParamDescriptor::double(
+                    "edge_threshold",
+                    "Edge Preserve",
+                    "Perceptual tonal threshold controlling where edges remain sharp",
+                    0.14,
+                    0.01,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "chroma_weight",
+                    "Chroma Smooth",
+                    "Additional smoothing tolerance for chrominance relative to luminance",
+                    1.5,
+                    1.0,
+                    4.0,
+                ),
+                ParamDescriptor::double(
+                    "skin_focus",
+                    "Skin Focus",
+                    "Restricts smoothing progressively to warm skin-tone hues (0 = full frame)",
+                    0.0,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "mix",
+                    "Mix",
+                    "Blend between original image (0.0) and smoothed image (1.0)",
+                    1.0,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let radius = params.get_double("radius", 0.006, 0.0, 0.04);
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0);
+        (radius <= 1e-6 || mix <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let radius_norm = params.get_double("radius", 0.006, 0.0, 0.04);
+        let sigma_r = params.get_double("edge_threshold", 0.14, 0.01, 1.0) as f32;
+        let chroma_weight = params.get_double("chroma_weight", 1.5, 1.0, 4.0) as f32;
+        let skin_focus = params.get_double("skin_focus", 0.0, 0.0, 1.0) as f32;
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0) as f32;
+
+        if radius_norm <= 1e-6 || mix <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let width = src.width();
+        let height = src.height();
+        let radius_px = normalized_radius_to_pixels(radius_norm, width, height, MAX_BLUR_RADIUS_PX);
+        if radius_px == 0 {
+            return output.copy_from(src);
+        }
+
+        let (half_taps, taps) = bilateral_tap_table(radius_px);
+        let inv_two_sigma_r2 = safe_div_f32(0.5, sigma_r * sigma_r, 50.0);
+        let inv_chroma = safe_div_f32(1.0, chroma_weight, 1.0);
+
+        let mut temp = pool.acquire(width, height)?;
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+        let max_x = width.saturating_sub(1) as i32;
+        let max_y = height.saturating_sub(1) as i32;
+
+        // Pass 1: Horizontal edge-preserving bilateral pass.
+        let horiz_res = render_rows_parallel(&mut temp, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let c = s.sanitized();
+                if c.a <= 1e-6 {
+                    *o = Rgba32F::TRANSPARENT;
+                    continue;
+                }
+                let cycb = perceptual_ycbcr(c);
+                let mut acc_r = c.r * c.a;
+                let mut acc_g = c.g * c.a;
+                let mut acc_b = c.b * c.a;
+                let mut w_sum = c.a;
+                let xi = x as i32;
+
+                for &(off, w_s) in taps.iter().take(half_taps) {
+                    for sx in [xi.saturating_sub(off), xi.saturating_add(off)] {
+                        let cx = sx.clamp(0, max_x) as usize;
+                        if let Some(n_raw) = s_row.get(cx) {
+                            let n = n_raw.sanitized();
+                            if n.a > 1e-6 {
+                                let w_r = bilateral_range_weight(
+                                    cycb,
+                                    perceptual_ycbcr(n),
+                                    inv_chroma,
+                                    inv_two_sigma_r2,
+                                );
+                                let w = w_s * w_r * n.a;
+                                acc_r += n.r * w;
+                                acc_g += n.g * w;
+                                acc_b += n.b * w;
+                                w_sum += w;
+                            }
+                        }
+                    }
+                }
+                let inv_w = safe_div_f32(1.0, w_sum, 0.0);
+                *o = Rgba32F::new(
+                    sanitize_f32(acc_r * inv_w, c.r).max(0.0),
+                    sanitize_f32(acc_g * inv_w, c.g).max(0.0),
+                    sanitize_f32(acc_b * inv_w, c.b).max(0.0),
+                    c.a,
+                );
+            }
+        });
+        if let Err(err) = horiz_res {
+            pool.release(temp);
+            return Err(err);
+        }
+
+        if let Err(err) = output.resize_clear(width, height) {
+            pool.release(temp);
+            return Err(err);
+        }
+
+        let temp_pixels = temp.pixels();
+        // Pass 2: Vertical edge-preserving bilateral pass + optional skin-tone focus and mix.
+        let vert_res = render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            let Some(t_row) = temp_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            let yi = y as i32;
+
+            for (x, ((s, t), o)) in s_row
+                .iter()
+                .zip(t_row.iter())
+                .zip(out_row.iter_mut())
+                .enumerate()
+            {
+                let orig = s.sanitized();
+                if orig.a <= 1e-6 {
+                    *o = Rgba32F::TRANSPARENT;
+                    continue;
+                }
+                let c = t.sanitized();
+                let cycb = perceptual_ycbcr(c);
+                let mut acc_r = c.r * c.a;
+                let mut acc_g = c.g * c.a;
+                let mut acc_b = c.b * c.a;
+                let mut w_sum = c.a;
+
+                for &(off, w_s) in taps.iter().take(half_taps) {
+                    for sy in [yi.saturating_sub(off), yi.saturating_add(off)] {
+                        let cy = sy.clamp(0, max_y) as usize;
+                        let idx = cy.saturating_mul(w_usize).saturating_add(x);
+                        if let Some(n_raw) = temp_pixels.get(idx) {
+                            let n = n_raw.sanitized();
+                            if n.a > 1e-6 {
+                                let w_r = bilateral_range_weight(
+                                    cycb,
+                                    perceptual_ycbcr(n),
+                                    inv_chroma,
+                                    inv_two_sigma_r2,
+                                );
+                                let w = w_s * w_r * n.a;
+                                acc_r += n.r * w;
+                                acc_g += n.g * w;
+                                acc_b += n.b * w;
+                                w_sum += w;
+                            }
+                        }
+                    }
+                }
+                let inv_w = safe_div_f32(1.0, w_sum, 0.0);
+                let smoothed = Rgba32F::new(
+                    sanitize_f32(acc_r * inv_w, orig.r).max(0.0),
+                    sanitize_f32(acc_g * inv_w, orig.g).max(0.0),
+                    sanitize_f32(acc_b * inv_w, orig.b).max(0.0),
+                    orig.a,
+                );
+                let eff_mix = if skin_focus <= 1e-6 {
+                    mix
+                } else {
+                    let mask = skin_tone_mask(orig);
+                    mix * (1.0 - skin_focus + skin_focus * mask)
+                };
+                *o = orig.lerp(smoothed, eff_mix);
+            }
+        });
+        pool.release(temp);
+        vert_res
+    }
+}
+
 /// Returns static descriptors for every plugin in the Dulcia Nitentia suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -1321,6 +1634,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(FilmScatterEffect),
         Box::new(FocalTiltEffect),
         Box::new(HueIsolateEffect),
+        Box::new(BilateralSmoothEffect),
     ]
 }
 
@@ -1373,6 +1687,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(HueIsolateEffect)
+    ),
+    (
+        DULCIA_BILATERAL_SMOOTH,
+        c"br.com.bulldog.complements.dulcia_nitentia.bilateral_smooth",
+        1,
+        0,
+        || Box::new(BilateralSmoothEffect)
     ),
 );
 
@@ -1888,6 +2209,98 @@ mod tests {
         let nan = iso.apply(Rgba32F::new(f32::NAN, f32::INFINITY, -2.0, 1.0));
         for c in [nan.r, nan.g, nan.b, nan.a] {
             assert!(c.is_finite() && c >= 0.0, "{nan:?}");
+        }
+    }
+
+    #[test]
+    fn bilateral_smooth_reduces_noise_while_preserving_sharp_edges_and_skin_focus() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = BilateralSmoothEffect;
+        let mut id_p = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_p, 0.0), None);
+        id_p.insert("radius", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&id_p, 0.0), Some(IdentityClip::Source));
+
+        // 32x32 frame: left half dark noisy (0.12 +/- 0.03), right half bright noisy warm skin
+        // tone (0.65, 0.38, 0.24 +/- 0.03), separated by a crisp vertical edge at x = 16.
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(32, 32).unwrap();
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                let sign = if (x + y) % 2 == 0 {
+                    0.03_f32
+                } else {
+                    -0.03_f32
+                };
+                let px = if x < 16 {
+                    Rgba32F::new(0.12 + sign, 0.14 - sign, 0.18 + sign, 1.0)
+                } else {
+                    Rgba32F::new(0.65 + sign, 0.38 + sign, 0.24 + sign, 1.0)
+                };
+                src.set_pixel(x, y, px);
+            }
+        }
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 32, 32),
+            rod: RectD::new(0.0, 0.0, 32.0, 32.0),
+            color_space: ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::Opaque,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+
+        let mut p = ParamSet::defaults_from(&effect.descriptor().params);
+        p.insert("radius", ParamValue::Double(0.04));
+        p.insert("edge_threshold", ParamValue::Double(0.18));
+        effect
+            .render(&inputs, &mut out, &p, &ctx, &mut pool)
+            .unwrap();
+
+        // Checkerboard noise inside the flat left & right regions shrinks dramatically.
+        let left_ripple = (out.get_pixel(6, 16).unwrap().r - out.get_pixel(7, 16).unwrap().r).abs();
+        let right_ripple =
+            (out.get_pixel(24, 16).unwrap().r - out.get_pixel(25, 16).unwrap().r).abs();
+        assert!(
+            left_ripple < 0.015 && right_ripple < 0.015,
+            "left={left_ripple} right={right_ripple}"
+        );
+
+        // Sharp edge across x = 15 -> 16 stays crisp without halo bleed.
+        let edge_step = (out.get_pixel(16, 16).unwrap().r - out.get_pixel(15, 16).unwrap().r).abs();
+        assert!(edge_step > 0.45, "edge_step={edge_step}");
+
+        // Skin Focus = 1.0 smooths the warm right half while leaving the cool-grey left untouched.
+        p.insert("skin_focus", ParamValue::Double(1.0));
+        effect
+            .render(&inputs, &mut out, &p, &ctx, &mut pool)
+            .unwrap();
+        let cool_ripple = (out.get_pixel(6, 16).unwrap().r - out.get_pixel(7, 16).unwrap().r).abs();
+        let skin_ripple =
+            (out.get_pixel(24, 16).unwrap().r - out.get_pixel(25, 16).unwrap().r).abs();
+        assert!(
+            cool_ripple > 0.05 && skin_ripple < 0.015,
+            "cool={cool_ripple} skin={skin_ripple}"
+        );
+
+        // Large radii (> MAX_BILATERAL_TAPS) must still include +/-1 and mixed parities to prevent comb aliasing.
+        for r in [15_u32, 24, 48] {
+            let (count, table) = bilateral_tap_table(r);
+            assert_eq!(count, MAX_BILATERAL_TAPS);
+            assert_eq!(table[0].0, 1, "radius {r} skipped +/-1 neighbor");
+            assert!(table.iter().take(count).any(|&(off, _)| off % 2 == 0));
+            assert!(table.iter().take(count).any(|&(off, _)| off % 2 == 1));
+            for w in table[..count].windows(2) {
+                assert!(w[1].0 > w[0].0, "non-monotone offsets for radius {r}");
+            }
         }
     }
 }

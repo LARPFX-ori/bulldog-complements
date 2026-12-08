@@ -15,7 +15,8 @@ use core::f32::consts::TAU;
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, DeterministicRng, EffectContext, EffectDescriptor,
     EffectPlugin, IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RenderContext,
-    RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f64,
+    RenderInputs, Rgba32F, hash_u64, render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    sanitize_f64,
 };
 
 /// OpenFX identifier for the Particulae Legales Ambient Embers effect.
@@ -863,6 +864,294 @@ impl EffectPlugin for SparkBurstEffect {
     }
 }
 
+/// OpenFX identifier for the Particulae Legales Drift Smoke effect.
+pub const DRIFT_SMOKE_ID: &str = "br.com.bulldog.complements.particulae_legales.drift_smoke";
+
+const DEFAULT_SMOKE_COLOR: [f64; 4] = [0.82, 0.85, 0.9, 1.0];
+const DEFAULT_SMOKE_SHADOW: [f64; 4] = [0.18, 0.21, 0.26, 1.0];
+
+#[inline]
+fn quintic_fade(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+#[inline]
+fn lattice_hash_3d(ix: i32, iy: i32, iz: i32, seed: u64) -> f32 {
+    let hx = (ix as u32 as u64).wrapping_mul(0x9e37_79b1_85eb_ca87);
+    let hy = (iy as u32 as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+    let hz = (iz as u32 as u64).wrapping_mul(0x1656_67b1_9e37_79f9);
+    let h = hash_u64(hx ^ hy ^ hz ^ seed);
+    ((h >> 40) as f32) * (1.0 / 16_777_216.0)
+}
+
+#[inline]
+fn value_noise_3d(x: f32, y: f32, z: f32, seed: u64) -> f32 {
+    let ix = x.floor() as i32;
+    let iy = y.floor() as i32;
+    let iz = z.floor() as i32;
+    let fx = quintic_fade(x - ix as f32);
+    let fy = quintic_fade(y - iy as f32);
+    let fz = quintic_fade(z - iz as f32);
+
+    let c000 = lattice_hash_3d(ix, iy, iz, seed);
+    let c100 = lattice_hash_3d(ix.wrapping_add(1), iy, iz, seed);
+    let c010 = lattice_hash_3d(ix, iy.wrapping_add(1), iz, seed);
+    let c110 = lattice_hash_3d(ix.wrapping_add(1), iy.wrapping_add(1), iz, seed);
+    let c001 = lattice_hash_3d(ix, iy, iz.wrapping_add(1), seed);
+    let c101 = lattice_hash_3d(ix.wrapping_add(1), iy, iz.wrapping_add(1), seed);
+    let c011 = lattice_hash_3d(ix, iy.wrapping_add(1), iz.wrapping_add(1), seed);
+    let c111 = lattice_hash_3d(
+        ix.wrapping_add(1),
+        iy.wrapping_add(1),
+        iz.wrapping_add(1),
+        seed,
+    );
+
+    let x00 = c000 + (c100 - c000) * fx;
+    let x10 = c010 + (c110 - c010) * fx;
+    let x01 = c001 + (c101 - c001) * fx;
+    let x11 = c011 + (c111 - c011) * fx;
+
+    let y0 = x00 + (x10 - x00) * fy;
+    let y1 = x01 + (x11 - x01) * fy;
+    y0 + (y1 - y0) * fz
+}
+
+#[inline]
+fn fbm_smoke_3d(mut x: f32, mut y: f32, mut z: f32, seed: u64) -> f32 {
+    let mut sum = 0.0_f32;
+    let mut amp = 0.5_f32;
+    let mut norm = 0.0_f32;
+    for oct in 0..4u64 {
+        sum += value_noise_3d(x, y, z, seed.wrapping_add(oct.wrapping_mul(0x517c_c1b7))) * amp;
+        norm += amp;
+        // Slight octave rotation suppresses axis-aligned lattice artifacts.
+        let nx = x * 1.62 - y * 1.18 + 3.1;
+        let ny = x * 1.18 + y * 1.62 - 2.7;
+        x = nx;
+        y = ny;
+        z = z * 1.85 + 1.3;
+        amp *= 0.5;
+    }
+    safe_div_f32(sum, norm, 0.5)
+}
+
+#[inline]
+fn curl_offset_2d(x: f32, y: f32, z: f32, seed: u64) -> (f32, f32) {
+    let eps = 0.08_f32;
+    let inv_2e = 0.5 / eps;
+    let d_dy = (value_noise_3d(x, y + eps, z, seed) - value_noise_3d(x, y - eps, z, seed)) * inv_2e;
+    let d_dx = (value_noise_3d(x + eps, y, z, seed) - value_noise_3d(x - eps, y, z, seed)) * inv_2e;
+    (d_dy, -d_dx)
+}
+
+/// Stateless deterministic volumetric smoke and atmospheric mist advected by
+/// divergence-free curl noise in linear light.
+#[derive(Debug, Default)]
+pub struct DriftSmokeEffect;
+
+impl EffectPlugin for DriftSmokeEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: DRIFT_SMOKE_ID.to_owned(),
+            label: "Bulldog Drift Smoke".to_owned(),
+            grouping: "Bulldog Particulae Legales".to_owned(),
+            description: "Deterministic volumetric smoke and mist advected by divergence-free curl noise with soft self-shadowing in linear light.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "density",
+                    "Density",
+                    "Master opacity of generated smoke and mist (0 = off)",
+                    0.6,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "scale",
+                    "Scale",
+                    "Spatial frequency of smoke plumes relative to frame height",
+                    3.2,
+                    0.5,
+                    12.0,
+                ),
+                ParamDescriptor::double(
+                    "turbulence",
+                    "Curl Turbulence",
+                    "Strength of divergence-free curl advection swirling the plumes",
+                    0.65,
+                    0.0,
+                    2.0,
+                ),
+                ParamDescriptor::double(
+                    "wind_x",
+                    "Wind X",
+                    "Horizontal smoke drift speed",
+                    0.35,
+                    -2.0,
+                    2.0,
+                ),
+                ParamDescriptor::double(
+                    "wind_y",
+                    "Wind Y",
+                    "Vertical rise/fall drift speed (+Y rises upward)",
+                    0.25,
+                    -2.0,
+                    2.0,
+                ),
+                ParamDescriptor::double(
+                    "evolution",
+                    "Evolution",
+                    "Internal billowing evolution rate over timeline time",
+                    0.4,
+                    0.0,
+                    2.0,
+                ),
+                ParamDescriptor::double(
+                    "softness",
+                    "Softness",
+                    "Billow contrast (lower = wispy plumes, higher = uniform mist)",
+                    0.5,
+                    0.05,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "vertical_fade",
+                    "Ground Bias",
+                    "Concentrates mist near the bottom edge (0 = uniform, 1 = ground fog)",
+                    0.35,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::rgba(
+                    "color",
+                    "Lit Smoke Color",
+                    "Linear color of illuminated smoke crests",
+                    DEFAULT_SMOKE_COLOR,
+                ),
+                ParamDescriptor::rgba(
+                    "shadow_color",
+                    "Shadow Smoke Color",
+                    "Linear color of dense shaded smoke interiors",
+                    DEFAULT_SMOKE_SHADOW,
+                ),
+                ParamDescriptor::int(
+                    "seed",
+                    "Seed",
+                    "Deterministic seed selecting smoke field topology",
+                    303,
+                    0,
+                    999_999,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("density", 0.6, 0.0, 1.0) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let density = params.get_double("density", 0.6, 0.0, 1.0) as f32;
+        if density <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let scale = params.get_double("scale", 3.2, 0.5, 12.0) as f32;
+        let turbulence = params.get_double("turbulence", 0.65, 0.0, 2.0) as f32;
+        let wind_x = params.get_double("wind_x", 0.35, -2.0, 2.0) as f32;
+        let wind_y = params.get_double("wind_y", 0.25, -2.0, 2.0) as f32;
+        let evolution = params.get_double("evolution", 0.4, 0.0, 2.0) as f32;
+        let softness = params.get_double("softness", 0.5, 0.05, 1.0) as f32;
+        let vertical_fade = params.get_double("vertical_fade", 0.35, 0.0, 1.0) as f32;
+        let [lr, lg, lb, _] = params.get_rgba("color", DEFAULT_SMOKE_COLOR);
+        let [sr, sg, sb, _] = params.get_rgba("shadow_color", DEFAULT_SMOKE_SHADOW);
+        let seed = params.get_int("seed", 303, 0, 999_999) as u64;
+
+        let t = (sanitize_f64(ctx.frame_time, 0.0) * 0.04) as f32;
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let aspect = safe_div_f32(width as f32, height as f32, 1.0);
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+
+        let curl_seed = hash_u64(seed.wrapping_add(0x2545_f491));
+        let bg_seed = hash_u64(seed.wrapping_add(0x94d0_49bb));
+        let lo_edge = (0.48 - 0.38 * softness).max(0.05);
+        let hi_edge = (0.58 + 0.38 * softness).min(0.98);
+        let inv_edge = safe_div_f32(1.0, hi_edge - lo_edge, 1.0);
+        let z_fg = t * evolution;
+        let z_bg = t * evolution * 0.65 + 7.3;
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            // Ground-mist vertical weighting: OpenFX +Y is up, so v=0 is bottom.
+            let v_weight = 1.0 - vertical_fade * (v * v);
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let u = (x as f32 + 0.5) * inv_w * aspect;
+
+                // Foreground billowing layer advected by divergence-free curl velocity.
+                let fx = u * scale - t * wind_x;
+                let fy = v * scale - t * wind_y;
+                let (cx, cy) = if turbulence > 1e-4 {
+                    let (vx, vy) = curl_offset_2d(fx * 0.55, fy * 0.55, z_fg, curl_seed);
+                    (vx * turbulence * 0.65, vy * turbulence * 0.65)
+                } else {
+                    (0.0, 0.0)
+                };
+                let ax = fx + cx;
+                let ay = fy + cy;
+                let fg_raw = fbm_smoke_3d(ax, ay, z_fg, seed);
+
+                // Background parallax haze layer drifting slower at lower frequency.
+                let bx = u * (scale * 0.58) - t * wind_x * 0.55 + cx * 0.4;
+                let by = v * (scale * 0.58) - t * wind_y * 0.55 + cy * 0.4;
+                let bg_raw = fbm_smoke_3d(bx, by, z_bg, bg_seed);
+
+                let combined = fg_raw * 0.68 + bg_raw * 0.32;
+                let shaped_t = safe_clamp_f32((combined - lo_edge) * inv_edge, 0.0, 1.0);
+                let billow = shaped_t * shaped_t * (3.0 - 2.0 * shaped_t);
+                let alpha = safe_clamp_f32(billow * density * v_weight, 0.0, 1.0);
+
+                if alpha <= 1e-5 {
+                    *o = *s;
+                    continue;
+                }
+
+                // Cheap directional volumetric self-shadowing from upper-left key light.
+                let lit_sample = value_noise_3d(ax - 0.18, ay + 0.24, z_fg, seed);
+                let slope = safe_clamp_f32(0.55 + (fg_raw - lit_sample) * 1.85, 0.0, 1.0);
+                let r = sr + (lr - sr) * slope;
+                let g = sg + (lg - sg) * slope;
+                let b = sb + (lb - sb) * slope;
+                *o = Rgba32F::new(r, g, b, alpha).over(*s);
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Particulae Legales suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -879,6 +1168,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(AmbientEmbersEffect),
         Box::new(WeatherDriftEffect),
         Box::new(SparkBurstEffect),
+        Box::new(DriftSmokeEffect),
     ]
 }
 
@@ -903,6 +1193,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(SparkBurstEffect)
+    ),
+    (
+        PARTICULAE_DRIFT_SMOKE,
+        c"br.com.bulldog.complements.particulae_legales.drift_smoke",
+        1,
+        0,
+        || Box::new(DriftSmokeEffect)
     ),
 );
 
@@ -1139,6 +1436,76 @@ mod tests {
         assert!(
             mean_y(&down_out) < mean_y(&up_out),
             "positive gravity should pull sparks below negative gravity"
+        );
+    }
+
+    #[test]
+    fn drift_smoke_is_deterministic_drifts_respects_ground_bias_and_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = DriftSmokeEffect;
+        let mut id_params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_params, 0.0), None);
+        id_params.insert("density", ParamValue::Double(0.0));
+        assert_eq!(
+            effect.is_identity(&id_params, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(48, 32).unwrap();
+        src.pixels_mut().fill(Rgba32F::TRANSPARENT);
+
+        let mk_ctx = |t: f64| RenderContext {
+            frame_time: t,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 48, 32),
+            rod: RectD::new(0.0, 0.0, 48.0, 32.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        params.insert("density", ParamValue::Double(0.85));
+        params.insert("vertical_fade", ParamValue::Double(0.95));
+
+        let mut f50_a = pool.acquire(1, 1).unwrap();
+        let mut f10 = pool.acquire(1, 1).unwrap();
+        let mut f50_b = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut f50_a, &params, &mk_ctx(50.0), &mut pool)
+            .unwrap();
+        effect
+            .render(&inputs, &mut f10, &params, &mk_ctx(10.0), &mut pool)
+            .unwrap();
+        effect
+            .render(&inputs, &mut f50_b, &params, &mk_ctx(50.0), &mut pool)
+            .unwrap();
+
+        assert_eq!(f50_a, f50_b);
+        assert_ne!(f50_a, f10);
+
+        // Ground bias concentrates smoke alpha in the lower rows (small y) vs upper rows.
+        let mut lower_alpha = 0.0_f32;
+        let mut upper_alpha = 0.0_f32;
+        for x in 0..48u32 {
+            for y in 0..10u32 {
+                lower_alpha += f50_a.get_pixel(x, y).unwrap().a;
+            }
+            for y in 22..32u32 {
+                upper_alpha += f50_a.get_pixel(x, y).unwrap().a;
+            }
+        }
+        assert!(
+            lower_alpha > upper_alpha * 1.5 && lower_alpha > 1.0,
+            "ground bias should concentrate mist near bottom: lower={lower_alpha} upper={upper_alpha}"
         );
     }
 }

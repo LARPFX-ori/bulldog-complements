@@ -7,7 +7,7 @@ Coleção open-source de plug-ins nativos **OpenFX (OFX 1.4)** de efeitos visuai
 - **Zero Panic em Produção:** Nenhum `unwrap()`, `expect()`, `panic!()`, indexação não verificada ou unwind atravessando a fronteira C ABI (`catch_unwind` obrigatório em todos os pontos de entrada OpenFX).
 - **Pipeline Óptico Linear `f32`:** Processamento interno em ponto flutuante linear com preservação de canal alfa (pré-multiplicado e reto), suporte nativo a RGBA 8-bit, 16-bit e 32-bit float, e suporte completo a `row_bytes` (*strides*) positivos, com padding e negativos.
 - **Independência de Resolução e Determinismo:** Parâmetros espaciais normalizados e efeitos temporais (ruído, grão, partículas, transições) 100% determinísticos para acesso aleatório na timeline.
-- **Desempenho em Qualquer Hardware:** Paralelismo seguro por linhas com `rayon`, pool de buffers reutilizáveis por instância, cancelamento cooperativo (`OfxAbort`) e arquitetura pronta para aceleração GPU com fallback obrigatório em CPU.
+- **Desempenho em Qualquer Hardware:** Paralelismo seguro por linhas com `rayon`, pool de buffers reutilizáveis por instância, cancelamento cooperativo (`OfxAbort`) e backend GPU opcional `bulldog_gpu` (`wgpu`/WGSL) com fallback automático obrigatório em CPU.
 - **Um `.ofx.bundle` por Suíte:** Identificadores OpenFX sob o namespace `br.com.bulldog.complements.*`.
 
 ## Suítes da Coleção (69 Plug-ins OpenFX 1.4)
@@ -56,15 +56,18 @@ cargo run -p bulldog_packager -- check-licenses
 # Build release e empacotamento dos 9 bundles .ofx.bundle em dist/
 cargo build --workspace --release
 cargo run -p bulldog_packager -- package --profile release --out-dir dist
+
+# Benchmark opcional CPU vs GPU (1080p e 4K)
+cargo run --release -p bulldog_gpu --example bench_4k
 ```
 
 ### Instalação em Hosts OpenFX
 
-Copie as pastas `dist/*.ofx.bundle` para o diretório padrão OpenFX do sistema operacional:
+Copie as pastas `dist/*.ofx.bundle` para o diretório padrão OpenFX do sistema operacional ou utilize os scripts auxiliares em `scripts/`:
 
-- **Windows:** `C:\Program Files\Common Files\OFX\Plugins\`
-- **Linux:** `/usr/OFX/Plugins/`
-- **macOS:** `/Library/OFX/Plugins/`
+- **Windows:** `.\scripts\install-windows.ps1` (instala em `C:\Program Files\Common Files\OFX\Plugins\`, com suporte a `-TargetDir` e `-DryRun`)
+- **Linux:** `./scripts/install-linux.sh` (instala em `/usr/OFX/Plugins/`, com suporte a `--target-dir` e `--dry-run`)
+- **macOS:** `/Library/OFX/Plugins/` (build macOS pausado até validação em host real macOS)
 
 ## Governança e Licença
 

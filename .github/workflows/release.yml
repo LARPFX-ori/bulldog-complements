@@ -1,0 +1,125 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag_label:
+        description: 'Artifact label for manual dry-run build (does not publish a GitHub Release)'
+        required: false
+        default: 'dev-snapshot'
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  audit:
+    name: Verify Catalog & SPDX Licenses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Validate OpenFX catalog
+        run: cargo run -p bulldog_packager -- validate-catalog
+      - name: Audit SPDX licenses
+        run: cargo run -p bulldog_packager -- check-licenses
+
+  build-bundles:
+    name: Build & Archive (${{ matrix.target_label }})
+    needs: audit
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS Universal build remains paused until a real Mac is available for host validation.
+        include:
+          - os: windows-latest
+            target_label: windows-x86_64
+            archive_ext: zip
+          - os: ubuntu-latest
+            target_label: linux-x86_64
+            archive_ext: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run workspace test suite
+        run: cargo test --workspace
+      - name: Build release suite binaries
+        run: cargo build --workspace --release
+      - name: Package and verify OpenFX bundles
+        run: cargo run --release -p bulldog_packager -- package --profile release --out-dir dist
+
+      - name: Assemble Windows release archive
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "${{ inputs.tag_label }}" }
+          $stage = "release-stage/BulldogComplements-$tag-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -Path "dist/Bulldog*.ofx.bundle" -Destination $stage -Recurse -Force
+          Copy-Item -Path "scripts/install-windows.ps1","LICENSE-MIT","LICENSE-APACHE","ATTRIBUTION.md","CATALOG.md","README.md" -Destination $stage -Force
+          New-Item -ItemType Directory -Force -Path "release-artifacts" | Out-Null
+          $zipPath = "release-artifacts/BulldogComplements-$tag-windows-x86_64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path -Leaf $zipPath)" | Out-File -FilePath "$zipPath.sha256" -Encoding ascii
+
+      - name: Assemble Linux release archive
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            TAG="${{ inputs.tag_label }}"
+          fi
+          STAGE="release-stage/BulldogComplements-${TAG}-linux-x86_64"
+          mkdir -p "${STAGE}" release-artifacts
+          cp -R dist/Bulldog*.ofx.bundle "${STAGE}/"
+          cp scripts/install-linux.sh LICENSE-MIT LICENSE-APACHE ATTRIBUTION.md CATALOG.md README.md "${STAGE}/"
+          chmod +x "${STAGE}/install-linux.sh"
+          TAR_PATH="release-artifacts/BulldogComplements-${TAG}-linux-x86_64.tar.gz"
+          tar -C release-stage -czf "${TAR_PATH}" "BulldogComplements-${TAG}-linux-x86_64"
+          (cd release-artifacts && sha256sum "$(basename "${TAR_PATH}")" > "$(basename "${TAR_PATH}").sha256")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target_label }}
+          path: release-artifacts/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-bundles
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: downloaded-artifacts
+          merge-multiple: true
+      - name: Combine SHA-256 checksums
+        run: |
+          cd downloaded-artifacts
+          cat *.sha256 | sort > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            downloaded-artifacts/*.zip \
+            downloaded-artifacts/*.tar.gz \
+            downloaded-artifacts/SHA256SUMS.txt \
+            --title "Bulldog Complements ${GITHUB_REF_NAME}" \
+            --generate-notes

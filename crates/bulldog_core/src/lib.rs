@@ -21,6 +21,7 @@ pub mod image;
 pub mod math;
 pub mod param;
 pub mod plugin;
+pub mod preset;
 pub mod render;
 
 pub use abort::{AbortCheck, AtomicAbort, NeverAbort};
@@ -34,8 +35,15 @@ pub use math::{
     safe_clamp_f32, safe_clamp_f64, safe_div_f32, safe_div_f64, safe_f32_to_i32, safe_f32_to_u8,
     safe_f32_to_u16, sanitize_f32, sanitize_f64,
 };
-pub use param::{ParamDescriptor, ParamKind, ParamSet, ParamValue};
-pub use plugin::{
-    EffectContext, EffectDescriptor, EffectPlugin, IdentityClip, RenderContext, RenderInputs,
+pub use param::{
+    MAX_PARAM_STRING_BYTES, ParamDescriptor, ParamKind, ParamSet, ParamValue, StringParamMode,
 };
-pub use render::{HostRenderInputs, RenderOutcome, render_effect_safe, render_rows_parallel};
+pub use plugin::{
+    AuxClipDescriptor, AuxFrame, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
+    MAX_AUX_CLIPS, MAX_TEMPORAL_FRAMES, RenderContext, RenderInputs, TemporalFrame,
+};
+pub use preset::{EffectPreset, MAX_PRESET_BYTES, MAX_PRESET_PARAMS, PRESET_FORMAT_VERSION};
+pub use render::{
+    HostAuxImage, HostRenderInputs, HostTemporalImage, RenderOutcome, render_effect_safe,
+    render_rows_parallel,
+};

@@ -11,36 +11,43 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use bulldog_core::{
     AbortCheck, BackendKind, BufferPool, ColorSpace, CoreError, EffectContext, EffectDescriptor,
-    EffectPlugin, HostImageMut, HostImageRef, HostRenderInputs, IdentityClip, MAX_FRAME_DIMENSION,
+    EffectPlugin, HostAuxImage, HostImageMut, HostImageRef, HostRenderInputs, HostTemporalImage,
+    IdentityClip, MAX_AUX_CLIPS, MAX_FRAME_DIMENSION, MAX_PARAM_STRING_BYTES, MAX_TEMPORAL_FRAMES,
     ParamDescriptor, ParamKind, ParamSet, ParamValue, PixelFormat, PreMultiplication, RectD,
-    render_effect_safe,
+    StringParamMode, render_effect_safe,
 };
 
 use crate::abi::{
     K_OFX_ACTION_CREATE_INSTANCE, K_OFX_ACTION_DESCRIBE, K_OFX_ACTION_DESTROY_INSTANCE,
-    K_OFX_ACTION_LOAD, K_OFX_ACTION_UNLOAD, K_OFX_BIT_DEPTH_BYTE, K_OFX_BIT_DEPTH_FLOAT,
-    K_OFX_BIT_DEPTH_SHORT, K_OFX_IMAGE_COMPONENT_RGBA,
-    K_OFX_IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT, K_OFX_IMAGE_EFFECT_ACTION_GET_ROD,
+    K_OFX_ACTION_INSTANCE_CHANGED, K_OFX_ACTION_LOAD, K_OFX_ACTION_UNLOAD, K_OFX_BIT_DEPTH_BYTE,
+    K_OFX_BIT_DEPTH_FLOAT, K_OFX_BIT_DEPTH_SHORT, K_OFX_IMAGE_CLIP_PROP_OPTIONAL,
+    K_OFX_IMAGE_COMPONENT_RGBA, K_OFX_IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT,
+    K_OFX_IMAGE_EFFECT_ACTION_GET_FRAMES_NEEDED, K_OFX_IMAGE_EFFECT_ACTION_GET_ROD,
     K_OFX_IMAGE_EFFECT_ACTION_GET_ROI, K_OFX_IMAGE_EFFECT_ACTION_IS_IDENTITY,
     K_OFX_IMAGE_EFFECT_ACTION_RENDER, K_OFX_IMAGE_EFFECT_CONTEXT_FILTER,
     K_OFX_IMAGE_EFFECT_CONTEXT_GENERAL, K_OFX_IMAGE_EFFECT_CONTEXT_GENERATOR,
     K_OFX_IMAGE_EFFECT_CONTEXT_TRANSITION, K_OFX_IMAGE_EFFECT_PROP_CONTEXT,
-    K_OFX_IMAGE_EFFECT_PROP_GROUPING, K_OFX_IMAGE_EFFECT_PROP_PIXEL_DEPTH,
-    K_OFX_IMAGE_EFFECT_PROP_PREMULTIPLICATION, K_OFX_IMAGE_EFFECT_PROP_REGION_OF_DEFINITION,
-    K_OFX_IMAGE_EFFECT_PROP_REGION_OF_INTEREST, K_OFX_IMAGE_EFFECT_PROP_RENDER_SCALE,
-    K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE, K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_FROM,
-    K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_TO, K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_COMPONENTS,
-    K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_CONTEXTS, K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_PIXEL_DEPTHS,
-    K_OFX_IMAGE_EFFECT_PROP_SUPPORTS_TILES, K_OFX_IMAGE_PROP_BOUNDS, K_OFX_IMAGE_PROP_DATA,
+    K_OFX_IMAGE_EFFECT_PROP_FRAME_RANGE_SOURCE, K_OFX_IMAGE_EFFECT_PROP_GROUPING,
+    K_OFX_IMAGE_EFFECT_PROP_PIXEL_DEPTH, K_OFX_IMAGE_EFFECT_PROP_PREMULTIPLICATION,
+    K_OFX_IMAGE_EFFECT_PROP_REGION_OF_DEFINITION, K_OFX_IMAGE_EFFECT_PROP_REGION_OF_INTEREST,
+    K_OFX_IMAGE_EFFECT_PROP_RENDER_SCALE, K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE,
+    K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_FROM, K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_TO,
+    K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_COMPONENTS, K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_CONTEXTS,
+    K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_PIXEL_DEPTHS, K_OFX_IMAGE_EFFECT_PROP_SUPPORTS_TILES,
+    K_OFX_IMAGE_EFFECT_PROP_TEMPORAL_CLIP_ACCESS, K_OFX_IMAGE_PROP_BOUNDS, K_OFX_IMAGE_PROP_DATA,
     K_OFX_IMAGE_PROP_ROW_BYTES, K_OFX_OUTPUT_CLIP_NAME, K_OFX_PARAM_PROP_CHOICE_OPTION,
     K_OFX_PARAM_PROP_DEFAULT, K_OFX_PARAM_PROP_DISPLAY_MAX, K_OFX_PARAM_PROP_DISPLAY_MIN,
-    K_OFX_PARAM_PROP_HINT, K_OFX_PARAM_PROP_MAX, K_OFX_PARAM_PROP_MIN, K_OFX_PARAM_TYPE_BOOLEAN,
-    K_OFX_PARAM_TYPE_CHOICE, K_OFX_PARAM_TYPE_DOUBLE, K_OFX_PARAM_TYPE_DOUBLE2D,
-    K_OFX_PARAM_TYPE_INTEGER, K_OFX_PARAM_TYPE_RGBA, K_OFX_PARAMETER_SUITE,
-    K_OFX_PROP_INSTANCE_DATA, K_OFX_PROP_LABEL, K_OFX_PROP_LONG_LABEL, K_OFX_PROP_NAME,
-    K_OFX_PROP_SHORT_LABEL, K_OFX_PROP_TIME, K_OFX_PROPERTY_SUITE, K_OFX_SIMPLE_SOURCE_CLIP_NAME,
-    K_OFX_STAT_ERR_BAD_HANDLE, K_OFX_STAT_ERR_MISSING_HOST_FEATURE, K_OFX_STAT_FAILED,
-    K_OFX_STAT_OK, K_OFX_STAT_REPLY_DEFAULT, K_OFX_TRANSITION_SOURCE_FROM_CLIP_NAME,
+    K_OFX_PARAM_PROP_GROUP_OPEN, K_OFX_PARAM_PROP_HINT, K_OFX_PARAM_PROP_MAX, K_OFX_PARAM_PROP_MIN,
+    K_OFX_PARAM_PROP_PARENT, K_OFX_PARAM_PROP_STRING_MODE, K_OFX_PARAM_STRING_IS_FILE_PATH,
+    K_OFX_PARAM_STRING_IS_LABEL, K_OFX_PARAM_STRING_IS_MULTI_LINE,
+    K_OFX_PARAM_STRING_IS_SINGLE_LINE, K_OFX_PARAM_TYPE_BOOLEAN, K_OFX_PARAM_TYPE_CHOICE,
+    K_OFX_PARAM_TYPE_DOUBLE, K_OFX_PARAM_TYPE_DOUBLE2D, K_OFX_PARAM_TYPE_GROUP,
+    K_OFX_PARAM_TYPE_INTEGER, K_OFX_PARAM_TYPE_PUSH_BUTTON, K_OFX_PARAM_TYPE_RGBA,
+    K_OFX_PARAM_TYPE_STRING, K_OFX_PARAMETER_SUITE, K_OFX_PROP_INSTANCE_DATA, K_OFX_PROP_LABEL,
+    K_OFX_PROP_LONG_LABEL, K_OFX_PROP_NAME, K_OFX_PROP_SHORT_LABEL, K_OFX_PROP_TIME,
+    K_OFX_PROPERTY_SUITE, K_OFX_SIMPLE_SOURCE_CLIP_NAME, K_OFX_STAT_ERR_BAD_HANDLE,
+    K_OFX_STAT_ERR_MISSING_HOST_FEATURE, K_OFX_STAT_FAILED, K_OFX_STAT_OK,
+    K_OFX_STAT_REPLY_DEFAULT, K_OFX_TRANSITION_SOURCE_FROM_CLIP_NAME,
     K_OFX_TRANSITION_SOURCE_TO_CLIP_NAME, OfxHost, OfxImageClipHandle, OfxImageEffectHandle,
     OfxImageEffectSuiteV1, OfxParamHandle, OfxParamSetHandle, OfxParameterSuiteV1,
     OfxPropertySetHandle, OfxPropertySuiteV1, OfxRectD, OfxStatus,
@@ -195,8 +202,12 @@ impl PluginSlot {
             }
             K_OFX_ACTION_CREATE_INSTANCE => self.on_create_instance(handle),
             K_OFX_ACTION_DESTROY_INSTANCE => self.on_destroy_instance(handle),
+            K_OFX_ACTION_INSTANCE_CHANGED => self.on_instance_changed(handle, in_args),
             K_OFX_IMAGE_EFFECT_ACTION_GET_ROD => self.on_get_rod(handle, in_args, out_args),
             K_OFX_IMAGE_EFFECT_ACTION_GET_ROI => self.on_get_roi(handle, in_args, out_args),
+            K_OFX_IMAGE_EFFECT_ACTION_GET_FRAMES_NEEDED => {
+                self.on_get_frames_needed(handle, in_args, out_args)
+            }
             K_OFX_IMAGE_EFFECT_ACTION_IS_IDENTITY => self.on_is_identity(handle, in_args, out_args),
             K_OFX_IMAGE_EFFECT_ACTION_RENDER => self.on_render(handle, in_args),
             _ => K_OFX_STAT_REPLY_DEFAULT,
@@ -299,6 +310,15 @@ impl PluginSlot {
             K_OFX_BIT_DEPTH_FLOAT,
         );
         set_int(&prop, props, K_OFX_IMAGE_EFFECT_PROP_SUPPORTS_TILES, 0, 0);
+        if self.plugin().uses_temporal_access() {
+            set_int(
+                &prop,
+                props,
+                K_OFX_IMAGE_EFFECT_PROP_TEMPORAL_CLIP_ACCESS,
+                0,
+                1,
+            );
+        }
 
         K_OFX_STAT_OK
     }
@@ -323,12 +343,29 @@ impl PluginSlot {
 
         // Define clips according to context.
         if is_transition {
-            define_rgba_clip(&prop, &ie, handle, K_OFX_TRANSITION_SOURCE_FROM_CLIP_NAME);
-            define_rgba_clip(&prop, &ie, handle, K_OFX_TRANSITION_SOURCE_TO_CLIP_NAME);
+            define_rgba_clip(
+                &prop,
+                &ie,
+                handle,
+                K_OFX_TRANSITION_SOURCE_FROM_CLIP_NAME,
+                false,
+            );
+            define_rgba_clip(
+                &prop,
+                &ie,
+                handle,
+                K_OFX_TRANSITION_SOURCE_TO_CLIP_NAME,
+                false,
+            );
         } else if desc.context != EffectContext::Generator {
-            define_rgba_clip(&prop, &ie, handle, K_OFX_SIMPLE_SOURCE_CLIP_NAME);
+            define_rgba_clip(&prop, &ie, handle, K_OFX_SIMPLE_SOURCE_CLIP_NAME, false);
         }
-        define_rgba_clip(&prop, &ie, handle, K_OFX_OUTPUT_CLIP_NAME);
+        for aux in self.plugin().aux_clips().into_iter().take(MAX_AUX_CLIPS) {
+            if let Ok(clip_cstr) = CString::new(aux.name.as_str()) {
+                define_rgba_clip(&prop, &ie, handle, &clip_cstr, aux.optional);
+            }
+        }
+        define_rgba_clip(&prop, &ie, handle, K_OFX_OUTPUT_CLIP_NAME, false);
 
         // Define parameters on the effect's parameter set.
         let Some(param_set) = get_param_set(&ie, handle) else {
@@ -449,6 +486,82 @@ impl PluginSlot {
         } else if desc.context != EffectContext::Generator {
             set_rect_d(&prop, out_args, K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE, roi);
         }
+        for aux in self.plugin().aux_clips().into_iter().take(MAX_AUX_CLIPS) {
+            let prop_key = format!("OfxImageEffectPropRegionOfInterest_{}", aux.name);
+            if let Ok(key_cstr) = CString::new(prop_key) {
+                set_rect_d(&prop, out_args, &key_cstr, roi);
+            }
+        }
+        K_OFX_STAT_OK
+    }
+
+    fn on_instance_changed(
+        &self,
+        handle: OfxImageEffectHandle,
+        in_args: OfxPropertySetHandle,
+    ) -> OfxStatus {
+        if handle.is_null() || in_args.is_null() {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        }
+        let Ok((prop, ie, param)) = self.suites() else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let Some(param_name) = get_string(&prop, in_args, K_OFX_PROP_NAME, 0) else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let time = get_double(&prop, in_args, K_OFX_PROP_TIME, 0).unwrap_or(0.0);
+        let desc = self.descriptor();
+        let params = read_params(&prop, &ie, &param, handle, desc, time);
+        self.plugin().on_param_changed(&param_name, &params, time);
+        K_OFX_STAT_OK
+    }
+
+    fn on_get_frames_needed(
+        &self,
+        handle: OfxImageEffectHandle,
+        in_args: OfxPropertySetHandle,
+        out_args: OfxPropertySetHandle,
+    ) -> OfxStatus {
+        if !self.plugin().uses_temporal_access() {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        }
+        if handle.is_null() || out_args.is_null() {
+            return K_OFX_STAT_ERR_BAD_HANDLE;
+        }
+        let Ok((prop, ie, param)) = self.suites() else {
+            return K_OFX_STAT_ERR_MISSING_HOST_FEATURE;
+        };
+        let time = get_double(&prop, in_args, K_OFX_PROP_TIME, 0).unwrap_or(0.0);
+        let desc = self.descriptor();
+        let params = read_params(&prop, &ie, &param, handle, desc, time);
+
+        let mut min_t = if time.is_finite() { time } else { 0.0 };
+        let mut max_t = min_t;
+        for t in self
+            .plugin()
+            .frames_needed(&params, time)
+            .into_iter()
+            .take(MAX_TEMPORAL_FRAMES)
+        {
+            if t.is_finite() {
+                min_t = min_t.min(t);
+                max_t = max_t.max(t);
+            }
+        }
+        set_double(
+            &prop,
+            out_args,
+            K_OFX_IMAGE_EFFECT_PROP_FRAME_RANGE_SOURCE,
+            0,
+            min_t,
+        );
+        set_double(
+            &prop,
+            out_args,
+            K_OFX_IMAGE_EFFECT_PROP_FRAME_RANGE_SOURCE,
+            1,
+            max_t,
+        );
         K_OFX_STAT_OK
     }
 
@@ -527,6 +640,43 @@ impl PluginSlot {
             None
         };
 
+        // Fetch RAII-guarded auxiliary clips declared by `General` multi-clip plugins.
+        let aux_specs: Vec<_> = self
+            .plugin()
+            .aux_clips()
+            .into_iter()
+            .take(MAX_AUX_CLIPS)
+            .collect();
+        let mut aux_guards: Vec<(String, ClipImageGuard)> = Vec::with_capacity(aux_specs.len());
+        for spec in &aux_specs {
+            if let Ok(clip_cstr) = CString::new(spec.name.as_str())
+                && let Some(guard) = fetch_clip_image(&ie, handle, &clip_cstr, time)
+            {
+                aux_guards.push((spec.name.clone(), guard));
+            }
+        }
+
+        // Fetch RAII-guarded adjacent temporal frames for temporal plugins (§0.5 bounded).
+        let mut temporal_guards: Vec<(f64, ClipImageGuard)> = Vec::new();
+        if self.plugin().uses_temporal_access()
+            && desc.context != EffectContext::Transition
+            && desc.context != EffectContext::Generator
+        {
+            for req_t in self
+                .plugin()
+                .frames_needed(&params, time)
+                .into_iter()
+                .take(MAX_TEMPORAL_FRAMES)
+            {
+                if req_t.is_finite()
+                    && let Some(guard) =
+                        fetch_clip_image(&ie, handle, K_OFX_SIMPLE_SOURCE_CLIP_NAME, req_t)
+                {
+                    temporal_guards.push((req_t, guard));
+                }
+            }
+        }
+
         let Some(dst_raw) = extract_raw_image(&prop, dst_guard.handle) else {
             return K_OFX_STAT_FAILED;
         };
@@ -539,6 +689,14 @@ impl PluginSlot {
         let to_raw = to_guard
             .as_ref()
             .and_then(|g| extract_raw_image(&prop, g.handle));
+        let aux_raws: Vec<(&str, RawImageDesc)> = aux_guards
+            .iter()
+            .filter_map(|(name, g)| extract_raw_image(&prop, g.handle).map(|r| (name.as_str(), r)))
+            .collect();
+        let temporal_raws: Vec<(f64, RawImageDesc)> = temporal_guards
+            .iter()
+            .filter_map(|(t, g)| extract_raw_image(&prop, g.handle).map(|r| (*t, r)))
+            .collect();
 
         let premult = dst_raw.premult;
         let color_space = match dst_raw.format {
@@ -552,11 +710,29 @@ impl PluginSlot {
         let src_ref = src_raw.as_ref().and_then(|r| raw_to_host_ref(r).ok());
         let from_ref = from_raw.as_ref().and_then(|r| raw_to_host_ref(r).ok());
         let to_ref = to_raw.as_ref().and_then(|r| raw_to_host_ref(r).ok());
+        let aux_refs: Vec<HostAuxImage<'_>> = aux_raws
+            .iter()
+            .filter_map(|(name, raw)| {
+                raw_to_host_ref(raw)
+                    .ok()
+                    .map(|image| HostAuxImage { name, image })
+            })
+            .collect();
+        let temporal_refs: Vec<HostTemporalImage<'_>> = temporal_raws
+            .iter()
+            .filter_map(|(t, raw)| {
+                raw_to_host_ref(raw)
+                    .ok()
+                    .map(|image| HostTemporalImage { time: *t, image })
+            })
+            .collect();
 
         let inputs = HostRenderInputs {
             source: src_ref,
             source_from: from_ref,
             source_to: to_ref,
+            aux: &aux_refs,
+            temporal: &temporal_refs,
         };
 
         let mut fallback_pool = BufferPool::new();
@@ -827,6 +1003,7 @@ fn define_rgba_clip(
     ie: &OfxImageEffectSuiteV1,
     effect: OfxImageEffectHandle,
     clip_name: &CStr,
+    optional: bool,
 ) {
     let Some(define) = ie.clip_define else {
         return;
@@ -842,6 +1019,9 @@ fn define_rgba_clip(
             0,
             K_OFX_IMAGE_COMPONENT_RGBA,
         );
+        if optional {
+            set_int(prop, clip_props, K_OFX_IMAGE_CLIP_PROP_OPTIONAL, 0, 1);
+        }
     }
 }
 
@@ -864,6 +1044,9 @@ fn define_parameter(
         ParamKind::Choice { .. } => K_OFX_PARAM_TYPE_CHOICE,
         ParamKind::Rgba { .. } => K_OFX_PARAM_TYPE_RGBA,
         ParamKind::Point2D { .. } => K_OFX_PARAM_TYPE_DOUBLE2D,
+        ParamKind::String { .. } => K_OFX_PARAM_TYPE_STRING,
+        ParamKind::PushButton => K_OFX_PARAM_TYPE_PUSH_BUTTON,
+        ParamKind::Group { .. } => K_OFX_PARAM_TYPE_GROUP,
     };
 
     let mut p_props: OfxPropertySetHandle = ptr::null_mut();
@@ -875,6 +1058,9 @@ fn define_parameter(
 
     set_str(prop, p_props, K_OFX_PROP_LABEL, 0, &desc.label);
     set_str(prop, p_props, K_OFX_PARAM_PROP_HINT, 0, &desc.hint);
+    if let Some(parent) = &desc.parent {
+        set_str(prop, p_props, K_OFX_PARAM_PROP_PARENT, 0, parent);
+    }
 
     match &desc.kind {
         ParamKind::Double {
@@ -933,6 +1119,26 @@ fn define_parameter(
             set_double(prop, p_props, K_OFX_PARAM_PROP_MIN, 1, lo_y);
             set_double(prop, p_props, K_OFX_PARAM_PROP_MAX, 0, hi_x);
             set_double(prop, p_props, K_OFX_PARAM_PROP_MAX, 1, hi_y);
+        }
+        ParamKind::String { default, mode } => {
+            set_str(prop, p_props, K_OFX_PARAM_PROP_DEFAULT, 0, default);
+            let mode_cstr = match mode {
+                StringParamMode::SingleLine => K_OFX_PARAM_STRING_IS_SINGLE_LINE,
+                StringParamMode::MultiLine => K_OFX_PARAM_STRING_IS_MULTI_LINE,
+                StringParamMode::FilePath => K_OFX_PARAM_STRING_IS_FILE_PATH,
+                StringParamMode::Label => K_OFX_PARAM_STRING_IS_LABEL,
+            };
+            set_cstr(prop, p_props, K_OFX_PARAM_PROP_STRING_MODE, 0, mode_cstr);
+        }
+        ParamKind::PushButton => {}
+        ParamKind::Group { open_by_default } => {
+            set_int(
+                prop,
+                p_props,
+                K_OFX_PARAM_PROP_GROUP_OPEN,
+                0,
+                c_int::from(*open_by_default),
+            );
         }
     }
 }
@@ -1039,6 +1245,24 @@ fn read_params(
                         set.insert(p.name.clone(), ParamValue::Point2D([x, y]));
                     }
                 }
+                ParamKind::String { .. } => {
+                    let mut c_ptr: *const c_char = ptr::null();
+                    // SAFETY: OpenFX `String` parameter writes one `*const c_char` out-argument.
+                    if unsafe { get_val_at_time(handle, time, &mut c_ptr as *mut *const c_char) }
+                        == K_OFX_STAT_OK
+                        && !c_ptr.is_null()
+                    {
+                        // SAFETY: Non-null NUL-terminated host string returned by `paramGetValueAtTime`.
+                        let raw_bytes = unsafe { CStr::from_ptr(c_ptr) }.to_bytes();
+                        let bounded = raw_bytes
+                            .get(..raw_bytes.len().min(MAX_PARAM_STRING_BYTES))
+                            .unwrap_or(&[]);
+                        if let Ok(s) = core::str::from_utf8(bounded) {
+                            set.insert(p.name.clone(), ParamValue::String(s.to_owned()));
+                        }
+                    }
+                }
+                ParamKind::PushButton | ParamKind::Group { .. } => {}
             }
         } else if !param_props.is_null() {
             // Non-variadic fallback used by pure-Rust test hosts: reads active values stored on
@@ -1084,6 +1308,12 @@ fn read_params(
                         set.insert(p.name.clone(), ParamValue::Point2D([x, y]));
                     }
                 }
+                ParamKind::String { .. } => {
+                    if let Some(s) = get_string(prop, param_props, K_OFX_PARAM_PROP_DEFAULT, 0) {
+                        set.insert(p.name.clone(), ParamValue::String(s));
+                    }
+                }
+                ParamKind::PushButton | ParamKind::Group { .. } => {}
             }
         }
     }

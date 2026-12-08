@@ -2236,6 +2236,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         effect
             .render(&inputs, &mut out, &params, &ctx, &mut pool)
@@ -2279,6 +2280,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut out = pool.acquire(1, 1).unwrap();
         effect
@@ -2316,6 +2318,7 @@ mod tests {
             source: Some(src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         StrayLightEffect
             .render(&inputs, &mut out, params, &ctx, &mut pool)
@@ -2412,6 +2415,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         ChromaticSplitEffect
             .render(&inputs, &mut out, &params, &ctx, &mut pool)
@@ -2472,6 +2476,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut out = pool.acquire(1, 1).unwrap();
         effect
@@ -2533,6 +2538,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut out = pool.acquire(1, 1).unwrap();
         effect
@@ -2600,6 +2606,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut out_with_ghosts = pool.acquire(1, 1).unwrap();
         effect
@@ -2679,6 +2686,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut f10_a = pool.acquire(1, 1).unwrap();
         let mut f20 = pool.acquire(1, 1).unwrap();

@@ -1103,6 +1103,7 @@ mod tests {
             source: None,
             source_from: Some(&a),
             source_to: Some(&b),
+            ..Default::default()
         };
         let mut out1 = pool.acquire(24, 24).unwrap();
         let mut out2 = pool.acquire(24, 24).unwrap();
@@ -1133,6 +1134,7 @@ mod tests {
             source: Some(src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut pool = BufferPool::new();
         let mut out = pool.acquire(1, 1).unwrap();
@@ -1227,6 +1229,7 @@ mod tests {
             source: Some(src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         SectorMirrorEffect
             .render(&inputs, &mut out, params, &ctx, &mut pool)
@@ -1327,6 +1330,7 @@ mod tests {
             source: None,
             source_from: Some(&from),
             source_to: Some(&to),
+            ..Default::default()
         };
         let mut a = pool.acquire(1, 1).unwrap();
         let mut b = pool.acquire(1, 1).unwrap();
@@ -1385,6 +1389,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
 
         for mode in 0..REFRACT_MODES.len() {
@@ -1451,6 +1456,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
 
         for geom in 0..PRISM_GEOMETRIES.len() {

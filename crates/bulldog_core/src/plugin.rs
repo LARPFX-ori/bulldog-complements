@@ -52,6 +52,56 @@ pub struct EffectDescriptor {
     pub params: Vec<ParamDescriptor>,
 }
 
+/// Hard upper bound on auxiliary input clips declared by a `General` effect (§0.5).
+pub const MAX_AUX_CLIPS: usize = 4;
+
+/// Hard upper bound on additional temporal frames requested around `frame_time` (§0.5).
+pub const MAX_TEMPORAL_FRAMES: usize = 9;
+
+/// Descriptor for an auxiliary input clip declared by a `General` multi-clip effect
+/// (e.g., `Background`, `Mask`, or `Map`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuxClipDescriptor {
+    /// OpenFX clip name (ASCII identifier such as `"Background"`, `"Mask"`, `"Map"`).
+    pub name: String,
+    /// Whether the host may leave this clip disconnected (`OfxImageClipPropOptional`).
+    pub optional: bool,
+}
+
+impl AuxClipDescriptor {
+    /// Declares an optional auxiliary input clip.
+    #[must_use]
+    pub fn optional(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            optional: true,
+        }
+    }
+
+    /// Declares a required auxiliary input clip.
+    #[must_use]
+    pub fn required(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            optional: false,
+        }
+    }
+}
+
+/// Decoded linear-light auxiliary input clip frame provided during [`EffectPlugin::render`].
+#[derive(Debug, Clone, Copy)]
+pub struct AuxFrame<'a> {
+    pub name: &'a str,
+    pub frame: &'a LinearFrame,
+}
+
+/// Decoded linear-light temporal frame fetched at timeline coordinate `time`.
+#[derive(Debug, Clone, Copy)]
+pub struct TemporalFrame<'a> {
+    pub time: f64,
+    pub frame: &'a LinearFrame,
+}
+
 /// Linear-light input frames available during an effect render pass.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderInputs<'a> {
@@ -61,6 +111,60 @@ pub struct RenderInputs<'a> {
     pub source_from: Option<&'a LinearFrame>,
     /// Incoming clip for `Transition` context (`SourceTo`).
     pub source_to: Option<&'a LinearFrame>,
+    /// Optional auxiliary input clips declared via [`EffectPlugin::aux_clips`].
+    pub aux: &'a [AuxFrame<'a>],
+    /// Optional adjacent temporal frames declared via [`EffectPlugin::frames_needed`].
+    pub temporal: &'a [TemporalFrame<'a>],
+}
+
+impl<'a> RenderInputs<'a> {
+    /// Convenience constructor for a single-input `Filter` render pass.
+    #[must_use]
+    pub const fn single(source: &'a LinearFrame) -> Self {
+        Self {
+            source: Some(source),
+            source_from: None,
+            source_to: None,
+            aux: &[],
+            temporal: &[],
+        }
+    }
+
+    /// Convenience constructor for a two-input `Transition` render pass.
+    #[must_use]
+    pub const fn transition(source_from: &'a LinearFrame, source_to: &'a LinearFrame) -> Self {
+        Self {
+            source: None,
+            source_from: Some(source_from),
+            source_to: Some(source_to),
+            aux: &[],
+            temporal: &[],
+        }
+    }
+
+    /// Looks up a connected auxiliary clip frame by its declared OpenFX clip name.
+    #[must_use]
+    pub fn aux_clip(&self, name: &str) -> Option<&'a LinearFrame> {
+        self.aux
+            .iter()
+            .find(|clip| clip.name == name)
+            .map(|clip| clip.frame)
+    }
+
+    /// Looks up a temporal frame closest to `target_time` within `tolerance`.
+    #[must_use]
+    pub fn temporal_frame(&self, target_time: f64, tolerance: f64) -> Option<&'a LinearFrame> {
+        let tol = tolerance.abs();
+        self.temporal
+            .iter()
+            .filter(|tf| tf.time.is_finite() && (tf.time - target_time).abs() <= tol)
+            .min_by(|a, b| {
+                (a.time - target_time)
+                    .abs()
+                    .total_cmp(&(b.time - target_time).abs())
+            })
+            .map(|tf| tf.frame)
+    }
 }
 
 /// Immutable per-frame context provided to [`EffectPlugin::render`].
@@ -102,6 +206,27 @@ impl core::fmt::Debug for RenderContext<'_> {
 pub trait EffectPlugin: Send + Sync {
     /// Returns the plugin's static descriptor and parameter specification.
     fn descriptor(&self) -> EffectDescriptor;
+
+    /// Declares optional or required auxiliary input clips for `General` multi-clip effects
+    /// (bounded to [`MAX_AUX_CLIPS`]).
+    fn aux_clips(&self) -> Vec<AuxClipDescriptor> {
+        Vec::new()
+    }
+
+    /// Reports whether this effect requests adjacent timeline frames via
+    /// `OfxImageEffectActionGetFramesNeeded` (`OfxImageEffectPropTemporalClipAccess`).
+    fn uses_temporal_access(&self) -> bool {
+        false
+    }
+
+    /// Returns additional timeline frame coordinates needed on `Source` to render `frame_time`
+    /// (bounded to [`MAX_TEMPORAL_FRAMES`]).
+    fn frames_needed(&self, _params: &ParamSet, _frame_time: f64) -> Vec<f64> {
+        Vec::new()
+    }
+
+    /// Notification callback invoked on `OfxActionInstanceChanged` (including [`ParamKind::PushButton`] clicks).
+    fn on_param_changed(&self, _param_name: &str, _params: &ParamSet, _frame_time: f64) {}
 
     /// Reports whether the effect is a no-op at `(params, frame_time)` and which input
     /// clip can be passed through untouched by the host (`OfxImageEffectActionIsIdentity`).

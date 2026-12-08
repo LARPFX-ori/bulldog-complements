@@ -2516,6 +2516,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut a = pool.acquire(24, 24).unwrap();
         let mut b = pool.acquire(24, 24).unwrap();
@@ -2554,6 +2555,7 @@ mod tests {
             source: None,
             source_from: Some(&from),
             source_to: Some(&to),
+            ..Default::default()
         };
         let mut out = pool.acquire(w, h).unwrap();
         PatternRevealTransition
@@ -2636,6 +2638,7 @@ mod tests {
             source: Some(src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut pool = BufferPool::new();
         let mut out = pool.acquire(1, 1).unwrap();
@@ -2710,6 +2713,7 @@ mod tests {
             source: Some(src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         FrameTremorEffect
             .render(&inputs, &mut out, params, &ctx, &mut pool)
@@ -2820,6 +2824,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut out = pool.acquire(1, 1).unwrap();
 
@@ -2880,6 +2885,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut out = pool.acquire(1, 1).unwrap();
 
@@ -2939,6 +2945,7 @@ mod tests {
             source: None,
             source_from: Some(&from),
             source_to: Some(&to),
+            ..Default::default()
         };
         let mut out = pool.acquire(1, 1).unwrap();
 
@@ -2993,6 +3000,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut a = pool.acquire(1, 1).unwrap();
         let mut b = pool.acquire(1, 1).unwrap();
@@ -3067,6 +3075,7 @@ mod tests {
             source: None,
             source_from: Some(&from),
             source_to: Some(&to),
+            ..Default::default()
         };
         let mut mid_a = pool.acquire(1, 1).unwrap();
         let mut mid_b = pool.acquire(1, 1).unwrap();
@@ -3120,6 +3129,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut out_a = pool.acquire(1, 1).unwrap();
         let mut out_b = pool.acquire(1, 1).unwrap();
@@ -3180,6 +3190,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut f10_a = pool.acquire(1, 1).unwrap();
         let mut f30 = pool.acquire(1, 1).unwrap();

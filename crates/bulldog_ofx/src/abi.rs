@@ -50,10 +50,12 @@ pub const K_OFX_ACTION_DESCRIBE: &str = "OfxActionDescribe";
 pub const K_OFX_ACTION_UNLOAD: &str = "OfxActionUnload";
 pub const K_OFX_ACTION_CREATE_INSTANCE: &str = "OfxActionCreateInstance";
 pub const K_OFX_ACTION_DESTROY_INSTANCE: &str = "OfxActionDestroyInstance";
+pub const K_OFX_ACTION_INSTANCE_CHANGED: &str = "OfxActionInstanceChanged";
 pub const K_OFX_IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT: &str =
     "OfxImageEffectActionDescribeInContext";
 pub const K_OFX_IMAGE_EFFECT_ACTION_GET_ROD: &str = "OfxImageEffectActionGetRegionOfDefinition";
 pub const K_OFX_IMAGE_EFFECT_ACTION_GET_ROI: &str = "OfxImageEffectActionGetRegionsOfInterest";
+pub const K_OFX_IMAGE_EFFECT_ACTION_GET_FRAMES_NEEDED: &str = "OfxImageEffectActionGetFramesNeeded";
 pub const K_OFX_IMAGE_EFFECT_ACTION_IS_IDENTITY: &str = "OfxImageEffectActionIsIdentity";
 pub const K_OFX_IMAGE_EFFECT_ACTION_RENDER: &str = "OfxImageEffectActionRender";
 
@@ -87,6 +89,15 @@ pub const K_OFX_PARAM_TYPE_BOOLEAN: &CStr = c"OfxParamTypeBoolean";
 pub const K_OFX_PARAM_TYPE_CHOICE: &CStr = c"OfxParamTypeChoice";
 pub const K_OFX_PARAM_TYPE_RGBA: &CStr = c"OfxParamTypeRGBA";
 pub const K_OFX_PARAM_TYPE_DOUBLE2D: &CStr = c"OfxParamTypeDouble2D";
+pub const K_OFX_PARAM_TYPE_STRING: &CStr = c"OfxParamTypeString";
+pub const K_OFX_PARAM_TYPE_PUSH_BUTTON: &CStr = c"OfxParamTypePushButton";
+pub const K_OFX_PARAM_TYPE_GROUP: &CStr = c"OfxParamTypeGroup";
+
+// --- String Parameter Modes ---
+pub const K_OFX_PARAM_STRING_IS_SINGLE_LINE: &CStr = c"OfxParamStringIsSingleLine";
+pub const K_OFX_PARAM_STRING_IS_MULTI_LINE: &CStr = c"OfxParamStringIsMultiLine";
+pub const K_OFX_PARAM_STRING_IS_FILE_PATH: &CStr = c"OfxParamStringIsFilePath";
+pub const K_OFX_PARAM_STRING_IS_LABEL: &CStr = c"OfxParamStringIsLabel";
 
 // --- Property Names ---
 pub const K_OFX_PROP_LABEL: &CStr = c"OfxPropLabel";
@@ -104,6 +115,11 @@ pub const K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_PIXEL_DEPTHS: &CStr =
 pub const K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_COMPONENTS: &CStr =
     c"OfxImageEffectPropSupportedComponents";
 pub const K_OFX_IMAGE_EFFECT_PROP_SUPPORTS_TILES: &CStr = c"OfxImageEffectPropSupportsTiles";
+pub const K_OFX_IMAGE_EFFECT_PROP_TEMPORAL_CLIP_ACCESS: &CStr =
+    c"OfxImageEffectPropTemporalClipAccess";
+pub const K_OFX_IMAGE_CLIP_PROP_OPTIONAL: &CStr = c"OfxImageClipPropOptional";
+pub const K_OFX_IMAGE_EFFECT_PROP_FRAME_RANGE_SOURCE: &CStr =
+    c"OfxImageEffectPropFrameRange_Source";
 pub const K_OFX_IMAGE_EFFECT_PROP_CONTEXT: &CStr = c"OfxImageEffectPropContext";
 pub const K_OFX_IMAGE_EFFECT_PROP_RENDER_WINDOW: &CStr = c"OfxImageEffectPropRenderWindow";
 pub const K_OFX_IMAGE_EFFECT_PROP_RENDER_SCALE: &CStr = c"OfxImageEffectPropRenderScale";
@@ -130,6 +146,9 @@ pub const K_OFX_PARAM_PROP_DISPLAY_MIN: &CStr = c"OfxParamPropDisplayMin";
 pub const K_OFX_PARAM_PROP_DISPLAY_MAX: &CStr = c"OfxParamPropDisplayMax";
 pub const K_OFX_PARAM_PROP_HINT: &CStr = c"OfxParamPropHint";
 pub const K_OFX_PARAM_PROP_CHOICE_OPTION: &CStr = c"OfxParamPropChoiceOption";
+pub const K_OFX_PARAM_PROP_STRING_MODE: &CStr = c"OfxParamPropStringMode";
+pub const K_OFX_PARAM_PROP_GROUP_OPEN: &CStr = c"OfxParamPropGroupOpen";
+pub const K_OFX_PARAM_PROP_PARENT: &CStr = c"OfxParamPropParent";
 
 /// OpenFX `OfxRectI`.
 #[repr(C)]

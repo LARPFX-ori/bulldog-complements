@@ -1724,6 +1724,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         effect
             .render(&inputs, &mut out, &params, &ctx, &mut pool)
@@ -1817,6 +1818,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut out = pool.acquire(1, 1).unwrap();
         effect
@@ -1884,6 +1886,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut out = pool.acquire(1, 1).unwrap();
         effect
@@ -1944,6 +1947,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut out = pool.acquire(1, 1).unwrap();
         effect
@@ -2005,6 +2009,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
 
         let mut out = pool.acquire(1, 1).unwrap();
@@ -2070,6 +2075,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut out = pool.acquire(1, 1).unwrap();
         effect

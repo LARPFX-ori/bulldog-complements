@@ -20,13 +20,14 @@ use bulldog_core::{EffectContext, ParamValue, PixelFormat, PreMultiplication, Re
 
 use crate::abi::{
     K_OFX_ACTION_CREATE_INSTANCE, K_OFX_ACTION_DESCRIBE, K_OFX_ACTION_DESTROY_INSTANCE,
-    K_OFX_ACTION_LOAD, K_OFX_ACTION_UNLOAD, K_OFX_BIT_DEPTH_BYTE, K_OFX_BIT_DEPTH_FLOAT,
-    K_OFX_BIT_DEPTH_SHORT, K_OFX_IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT,
-    K_OFX_IMAGE_EFFECT_ACTION_GET_ROD, K_OFX_IMAGE_EFFECT_ACTION_GET_ROI,
-    K_OFX_IMAGE_EFFECT_ACTION_IS_IDENTITY, K_OFX_IMAGE_EFFECT_ACTION_RENDER,
-    K_OFX_IMAGE_EFFECT_CONTEXT_FILTER, K_OFX_IMAGE_EFFECT_CONTEXT_GENERAL,
-    K_OFX_IMAGE_EFFECT_CONTEXT_GENERATOR, K_OFX_IMAGE_EFFECT_CONTEXT_TRANSITION,
-    K_OFX_IMAGE_EFFECT_PROP_CONTEXT, K_OFX_IMAGE_EFFECT_PROP_PIXEL_DEPTH,
+    K_OFX_ACTION_INSTANCE_CHANGED, K_OFX_ACTION_LOAD, K_OFX_ACTION_UNLOAD, K_OFX_BIT_DEPTH_BYTE,
+    K_OFX_BIT_DEPTH_FLOAT, K_OFX_BIT_DEPTH_SHORT, K_OFX_IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT,
+    K_OFX_IMAGE_EFFECT_ACTION_GET_FRAMES_NEEDED, K_OFX_IMAGE_EFFECT_ACTION_GET_ROD,
+    K_OFX_IMAGE_EFFECT_ACTION_GET_ROI, K_OFX_IMAGE_EFFECT_ACTION_IS_IDENTITY,
+    K_OFX_IMAGE_EFFECT_ACTION_RENDER, K_OFX_IMAGE_EFFECT_CONTEXT_FILTER,
+    K_OFX_IMAGE_EFFECT_CONTEXT_GENERAL, K_OFX_IMAGE_EFFECT_CONTEXT_GENERATOR,
+    K_OFX_IMAGE_EFFECT_CONTEXT_TRANSITION, K_OFX_IMAGE_EFFECT_PROP_CONTEXT,
+    K_OFX_IMAGE_EFFECT_PROP_FRAME_RANGE_SOURCE, K_OFX_IMAGE_EFFECT_PROP_PIXEL_DEPTH,
     K_OFX_IMAGE_EFFECT_PROP_PREMULTIPLICATION, K_OFX_IMAGE_EFFECT_PROP_REGION_OF_DEFINITION,
     K_OFX_IMAGE_EFFECT_PROP_REGION_OF_INTEREST, K_OFX_IMAGE_EFFECT_PROP_RENDER_SCALE,
     K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE, K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_FROM,
@@ -67,6 +68,7 @@ struct MockClipImage {
 struct MockClip {
     props: Box<MockPropertySet>,
     image: Option<MockClipImage>,
+    temporal_images: BTreeMap<i64, MockClipImage>,
 }
 
 struct MockEffectState {
@@ -125,6 +127,15 @@ pub struct MockLifecycleRequest {
     pub aborted: bool,
 }
 
+/// Extra optional inputs for [`run_mock_lifecycle_with_options`].
+#[derive(Debug, Clone, Default)]
+pub struct MockLifecycleOptions {
+    /// Additional per-frame images attached to `"Source"` keyed by rounded integer frame time.
+    pub temporal_source: BTreeMap<i64, MockImageSpec>,
+    /// Optional parameter name dispatched via `OfxActionInstanceChanged` before render.
+    pub trigger_instance_changed: Option<String>,
+}
+
 /// Observed results of running the entire OpenFX C ABI lifecycle on an exported [`OfxPlugin`].
 #[derive(Debug)]
 pub struct MockLifecycleReport {
@@ -132,10 +143,13 @@ pub struct MockLifecycleReport {
     pub describe_status: OfxStatus,
     pub describe_in_context_status: OfxStatus,
     pub create_status: OfxStatus,
+    pub instance_changed_status: Option<OfxStatus>,
     pub rod_status: OfxStatus,
     pub rod: RectD,
     pub roi_status: OfxStatus,
     pub roi: RectD,
+    pub frames_needed_status: OfxStatus,
+    pub frames_needed_range: Option<[f64; 2]>,
     pub is_identity_status: OfxStatus,
     pub is_identity_clip: Option<String>,
     pub render_status: OfxStatus,
@@ -147,13 +161,28 @@ pub struct MockLifecycleReport {
 
 /// Drives a raw exported `*const OfxPlugin` through the full OpenFX 1.4 C ABI lifecycle:
 /// `setHost` -> `Load` -> `Describe` -> `DescribeInContext` -> `CreateInstance` ->
-/// `GetRoD` -> `GetRoI` -> `IsIdentity` -> `Render` -> `DestroyInstance` -> `Unload`.
+/// `GetRoD` -> `GetRoI` -> `GetFramesNeeded` -> `IsIdentity` -> `Render` ->
+/// `DestroyInstance` -> `Unload`.
 ///
 /// # Safety
 /// `plugin_ptr` must be a valid pointer returned by `OfxGetPlugin`.
 pub unsafe fn run_mock_lifecycle(
     plugin_ptr: *const OfxPlugin,
     request: MockLifecycleRequest,
+) -> Option<MockLifecycleReport> {
+    // SAFETY: Caller guarantees `plugin_ptr` is a valid static `OfxPlugin` pointer.
+    unsafe { run_mock_lifecycle_with_options(plugin_ptr, request, MockLifecycleOptions::default()) }
+}
+
+/// Drives a raw exported `*const OfxPlugin` through the full OpenFX 1.4 C ABI lifecycle
+/// with optional temporal frame banks and `OfxActionInstanceChanged` notification testing.
+///
+/// # Safety
+/// `plugin_ptr` must be a valid pointer returned by `OfxGetPlugin`.
+pub unsafe fn run_mock_lifecycle_with_options(
+    plugin_ptr: *const OfxPlugin,
+    request: MockLifecycleRequest,
+    options: MockLifecycleOptions,
 ) -> Option<MockLifecycleReport> {
     if plugin_ptr.is_null() {
         return None;
@@ -240,6 +269,7 @@ pub unsafe fn run_mock_lifecycle(
             Box::new(MockClip {
                 props: Box::new(MockPropertySet::default()),
                 image: None,
+                temporal_images: BTreeMap::new(),
             })
         });
         clip_entry.image = Some(MockClipImage {
@@ -253,6 +283,34 @@ pub unsafe fn run_mock_lifecycle(
             origin: spec.origin,
             props: img_props,
         });
+    }
+
+    if !options.temporal_source.is_empty() {
+        let src_entry = state.clips.entry("Source".to_owned()).or_insert_with(|| {
+            Box::new(MockClip {
+                props: Box::new(MockPropertySet::default()),
+                image: None,
+                temporal_images: BTreeMap::new(),
+            })
+        });
+        for (frame_key, spec) in options.temporal_source {
+            let mut img_props = Box::new(MockPropertySet::default());
+            img_props.ptrs.insert(("__state".to_owned(), 0), state_ptr);
+            src_entry.temporal_images.insert(
+                frame_key,
+                MockClipImage {
+                    data: spec.data,
+                    width: spec.width,
+                    height: spec.height,
+                    row_bytes: spec.row_bytes,
+                    base_offset: spec.base_offset,
+                    format: spec.format,
+                    premult: spec.premult,
+                    origin: spec.origin,
+                    props: img_props,
+                },
+            );
+        }
     }
 
     let def_key = K_OFX_PARAM_PROP_DEFAULT.to_str().unwrap_or("").to_owned();
@@ -284,6 +342,12 @@ pub unsafe fn run_mock_lifecycle(
                     param.props.doubles.insert((def_key.clone(), 0), x);
                     param.props.doubles.insert((def_key.clone(), 1), y);
                 }
+                ParamValue::String(s) => {
+                    if let Ok(cs) = CString::new(s) {
+                        param.props.strings.insert((def_key.clone(), 0), cs);
+                    }
+                }
+                ParamValue::Button => {}
             }
         }
     }
@@ -296,6 +360,22 @@ pub unsafe fn run_mock_lifecycle(
     );
 
     let time_key = K_OFX_PROP_TIME.to_str().unwrap_or("").to_owned();
+    let name_key = K_OFX_PROP_NAME.to_str().unwrap_or("").to_owned();
+
+    let instance_changed_status = options.trigger_instance_changed.map(|param_name| {
+        let mut ch_in = Box::new(MockPropertySet::default());
+        ch_in.doubles.insert((time_key.clone(), 0), request.time);
+        if let Ok(cs) = CString::new(param_name) {
+            ch_in.strings.insert((name_key.clone(), 0), cs);
+        }
+        call(
+            K_OFX_ACTION_INSTANCE_CHANGED,
+            state_ptr,
+            core::ptr::from_mut(ch_in.as_mut()).cast::<c_void>(),
+            ptr::null_mut(),
+        )
+    });
+
     let mut time_in = Box::new(MockPropertySet::default());
     time_in.doubles.insert((time_key.clone(), 0), request.time);
 
@@ -379,6 +459,30 @@ pub unsafe fn run_mock_lifecycle(
             .unwrap_or(0.0),
     );
 
+    // GetFramesNeeded
+    let mut fn_out = Box::new(MockPropertySet::default());
+    let frames_needed_status = call(
+        K_OFX_IMAGE_EFFECT_ACTION_GET_FRAMES_NEEDED,
+        state_ptr,
+        core::ptr::from_mut(time_in.as_mut()).cast::<c_void>(),
+        core::ptr::from_mut(fn_out.as_mut()).cast::<c_void>(),
+    );
+    let fn_key = K_OFX_IMAGE_EFFECT_PROP_FRAME_RANGE_SOURCE
+        .to_str()
+        .unwrap_or("")
+        .to_owned();
+    let frames_needed_range = if frames_needed_status == K_OFX_STAT_OK {
+        match (
+            fn_out.doubles.get(&(fn_key.clone(), 0)).copied(),
+            fn_out.doubles.get(&(fn_key, 1)).copied(),
+        ) {
+            (Some(lo), Some(hi)) => Some([lo, hi]),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
     // IsIdentity
     let mut id_out = Box::new(MockPropertySet::default());
     let is_identity_status = call(
@@ -387,7 +491,6 @@ pub unsafe fn run_mock_lifecycle(
         core::ptr::from_mut(time_in.as_mut()).cast::<c_void>(),
         core::ptr::from_mut(id_out.as_mut()).cast::<c_void>(),
     );
-    let name_key = K_OFX_PROP_NAME.to_str().unwrap_or("").to_owned();
     let is_identity_clip = if is_identity_status == K_OFX_STAT_OK {
         id_out
             .strings
@@ -439,10 +542,13 @@ pub unsafe fn run_mock_lifecycle(
         describe_status,
         describe_in_context_status,
         create_status,
+        instance_changed_status,
         rod_status,
         rod,
         roi_status,
         roi,
+        frames_needed_status,
+        frames_needed_range,
         is_identity_status,
         is_identity_clip,
         render_status,
@@ -745,6 +851,7 @@ unsafe extern "C" fn mock_ie_clip_define(
         Box::new(MockClip {
             props: Box::new(MockPropertySet::default()),
             image: None,
+            temporal_images: BTreeMap::new(),
         })
     });
     if !property_set.is_null() {
@@ -798,7 +905,7 @@ unsafe extern "C" fn mock_ie_clip_get_property_set(
 
 unsafe extern "C" fn mock_ie_clip_get_image(
     clip: OfxImageClipHandle,
-    _time: OfxTime,
+    time: OfxTime,
     _region: *const OfxRectD,
     image_handle: *mut OfxPropertySetHandle,
 ) -> OfxStatus {
@@ -807,7 +914,13 @@ unsafe extern "C" fn mock_ie_clip_get_image(
     }
     // SAFETY: `clip` points to `MockClip`.
     let c = unsafe { &mut *clip.cast::<MockClip>() };
-    let Some(img) = c.image.as_mut() else {
+    let frame_key = time.round() as i64;
+    let img_opt = if c.temporal_images.contains_key(&frame_key) {
+        c.temporal_images.get_mut(&frame_key)
+    } else {
+        c.image.as_mut()
+    };
+    let Some(img) = img_opt else {
         return K_OFX_STAT_ERR_BAD_HANDLE;
     };
     let data_ptr = if img.data.is_empty() || img.base_offset > img.data.len() {
@@ -1099,5 +1212,210 @@ mod tests {
         for handle in handles {
             handle.join().expect("worker thread must not fail");
         }
+    }
+
+    #[derive(Debug, Default)]
+    struct Phase2GeneralTemporalPlugin {
+        button_clicks: std::sync::atomic::AtomicUsize,
+    }
+
+    impl EffectPlugin for Phase2GeneralTemporalPlugin {
+        fn descriptor(&self) -> EffectDescriptor {
+            EffectDescriptor {
+                identifier: "br.com.bulldog.complements.test.phase2_general".to_owned(),
+                label: "Test Phase 2 General".to_owned(),
+                grouping: "Bulldog Test".to_owned(),
+                description:
+                    "Exercises String, PushButton, Group, General aux clip, and temporal frames."
+                        .to_owned(),
+                version_major: 1,
+                version_minor: 0,
+                context: EffectContext::General,
+                params: vec![
+                    bulldog_core::ParamDescriptor::group(
+                        "grp_main",
+                        "Main Group",
+                        "Collapsible test group",
+                        true,
+                    ),
+                    bulldog_core::ParamDescriptor::file_path(
+                        "lut_path",
+                        "LUT File",
+                        "Path to user LUT",
+                        "",
+                    )
+                    .with_parent("grp_main"),
+                    bulldog_core::ParamDescriptor::push_button(
+                        "analyze_btn",
+                        "Analyze",
+                        "Trigger action",
+                    )
+                    .with_parent("grp_main"),
+                ],
+            }
+        }
+
+        fn aux_clips(&self) -> Vec<bulldog_core::AuxClipDescriptor> {
+            vec![bulldog_core::AuxClipDescriptor::optional("Background")]
+        }
+
+        fn uses_temporal_access(&self) -> bool {
+            true
+        }
+
+        fn frames_needed(&self, _params: &ParamSet, frame_time: f64) -> Vec<f64> {
+            vec![frame_time - 1.0, frame_time + 1.0]
+        }
+
+        fn on_param_changed(&self, param_name: &str, _params: &ParamSet, _frame_time: f64) {
+            if param_name == "analyze_btn" {
+                self.button_clicks
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        fn render(
+            &self,
+            inputs: &RenderInputs<'_>,
+            output: &mut LinearFrame,
+            params: &ParamSet,
+            ctx: &RenderContext<'_>,
+            _pool: &mut BufferPool,
+        ) -> CoreResult<()> {
+            let Some(src) = inputs.source else {
+                return Err(bulldog_core::CoreError::MissingInputClip("Source"));
+            };
+            let bg = inputs.aux_clip("Background");
+            let prev = inputs.temporal_frame(ctx.frame_time - 1.0, 0.1);
+            let next = inputs.temporal_frame(ctx.frame_time + 1.0, 0.1);
+            let has_path = !params.get_string("lut_path", "").is_empty();
+            let clicked = self.button_clicks.load(std::sync::atomic::Ordering::SeqCst) > 0;
+
+            output.resize_clear(src.width(), src.height())?;
+            for y in 0..src.height() {
+                for x in 0..src.width() {
+                    let s = src.get_pixel(x, y).unwrap_or(bulldog_core::Rgba32F::BLACK);
+                    let r = if let Some(b) = bg {
+                        0.5 * (s.r + b.get_pixel(x, y).unwrap_or(s).r)
+                    } else {
+                        s.r
+                    };
+                    let g = match (prev, next) {
+                        (Some(p), Some(n)) => {
+                            0.5 * (p.get_pixel(x, y).unwrap_or(s).g
+                                + n.get_pixel(x, y).unwrap_or(s).g)
+                        }
+                        _ => s.g,
+                    };
+                    let b_ch = if has_path && clicked { 1.0 } else { 0.0 };
+                    output.set_pixel(x, y, bulldog_core::Rgba32F::new(r, g, b_ch, 1.0));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    mod phase2_suite {
+        use super::Phase2GeneralTemporalPlugin;
+        crate::register_ofx_suite! {
+            (PHASE2_TEST, c"br.com.bulldog.complements.test.phase2_general", 1, 0, || {
+                Box::new(Phase2GeneralTemporalPlugin::default())
+            }),
+        }
+    }
+
+    #[test]
+    fn phase2_string_button_multiclip_and_temporal_ofx_lifecycle() {
+        assert_eq!(phase2_suite::ofx_plugin_count(), 1);
+        let mut clips = BTreeMap::new();
+        // Source (t=10): R=0, G=0, B=0
+        clips.insert(
+            "Source".to_owned(),
+            MockImageSpec::tightly_packed(
+                vec![0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255],
+                2,
+                2,
+                PixelFormat::Rgba8,
+                PreMultiplication::UnPreMultiplied,
+            ),
+        );
+        // Background aux clip: R=255
+        clips.insert(
+            "Background".to_owned(),
+            MockImageSpec::tightly_packed(
+                vec![
+                    255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+                ],
+                2,
+                2,
+                PixelFormat::Rgba8,
+                PreMultiplication::UnPreMultiplied,
+            ),
+        );
+        clips.insert(
+            "Output".to_owned(),
+            MockImageSpec::tightly_packed(
+                vec![0u8; 16],
+                2,
+                2,
+                PixelFormat::Rgba8,
+                PreMultiplication::UnPreMultiplied,
+            ),
+        );
+
+        let mut temporal_source = BTreeMap::new();
+        // t=9: G=255, t=11: G=255 -> average linear G = 1.0 (sRGB 255)
+        for frame in [9i64, 11i64] {
+            temporal_source.insert(
+                frame,
+                MockImageSpec::tightly_packed(
+                    vec![
+                        0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255,
+                    ],
+                    2,
+                    2,
+                    PixelFormat::Rgba8,
+                    PreMultiplication::UnPreMultiplied,
+                ),
+            );
+        }
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "lut_path".to_owned(),
+            ParamValue::String("looks/cinema.cube".to_owned()),
+        );
+
+        // SAFETY: `phase2_suite::ofx_plugin(0)` returns a valid static `OfxPlugin`.
+        let report = unsafe {
+            run_mock_lifecycle_with_options(
+                phase2_suite::ofx_plugin(0),
+                MockLifecycleRequest {
+                    context: EffectContext::General,
+                    time: 10.0,
+                    clips,
+                    param_overrides: overrides,
+                    aborted: false,
+                },
+                MockLifecycleOptions {
+                    temporal_source,
+                    trigger_instance_changed: Some("analyze_btn".to_owned()),
+                },
+            )
+        }
+        .expect("phase2 lifecycle must succeed");
+
+        assert_eq!(report.render_status, K_OFX_STAT_OK);
+        assert_eq!(report.instance_changed_status, Some(K_OFX_STAT_OK));
+        assert_eq!(report.frames_needed_status, K_OFX_STAT_OK);
+        assert_eq!(report.frames_needed_range, Some([9.0, 11.0]));
+        // Output + Source + Background + t=9 + t=11 = 5 fetched images, all 5 released cleanly.
+        assert_eq!(report.released_images, 5);
+        // R blended with Background (linear 0.5 -> sRGB ~188), G from temporal neighbors (255),
+        // B = 255 proving both String param and PushButton callback fired!
+        assert!(report.output_bytes[0] > 150, "R={}", report.output_bytes[0]);
+        assert_eq!(report.output_bytes[1], 255);
+        assert_eq!(report.output_bytes[2], 255);
+        assert_eq!(report.output_bytes[3], 255);
     }
 }

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/bulldog_core",
+    "crates/bulldog_gpu",
     "crates/bulldog_ofx",
     "crates/bulldog_packager",
     "crates/continuus",
@@ -34,7 +35,10 @@ authors = ["Bulldog Complements Contributors"]
 [workspace.dependencies]
 rayon = "1.10"
 ab_glyph = "0.2"
+wgpu = "25"
+pollster = "0.4"
 bulldog_core = { path = "crates/bulldog_core" }
+bulldog_gpu = { path = "crates/bulldog_gpu" }
 bulldog_ofx = { path = "crates/bulldog_ofx" }
 continuus = { path = "crates/continuus" }
 sapphirus = { path = "crates/sapphirus" }

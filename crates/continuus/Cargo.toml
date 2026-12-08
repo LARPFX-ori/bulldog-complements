@@ -11,8 +11,12 @@ authors.workspace = true
 name = "continuus"
 crate-type = ["rlib"]
 
+[features]
+gpu = ["dep:bulldog_gpu"]
+
 [dependencies]
 bulldog_core = { workspace = true }
+bulldog_gpu = { workspace = true, optional = true }
 bulldog_ofx = { workspace = true }
 
 [lints]

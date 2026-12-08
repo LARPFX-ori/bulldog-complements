@@ -1414,6 +1414,217 @@ impl EffectPlugin for LumaUnmultEffect {
     }
 }
 
+/// OpenFX identifier for the Caeruleus Nebulosus Long Cast extruded shadow utility.
+pub const LONG_CAST_ID: &str = "br.com.bulldog.complements.caeruleus_nebulosus.long_cast";
+
+const MAX_LONG_CAST_STEPS: usize = 128;
+const MAX_LONG_CAST_PAD_PX: f64 = 1024.0;
+const DEFAULT_LONG_CAST_COLOR: [f64; 4] = [0.02, 0.03, 0.06, 1.0];
+
+/// Directional extruded long shadow synthesized from clip alpha via bounded linear
+/// raymarch with smooth distance decay and RoD/RoI expansion.
+#[derive(Debug, Default)]
+pub struct LongCastEffect;
+
+impl LongCastEffect {
+    fn expansion_padding(rect: RectD, params: &ParamSet) -> (f64, f64) {
+        let length = params.get_double("length", 0.18, 0.0, 0.75);
+        let opacity = params.get_double("opacity", 0.75, 0.0, 1.0);
+        if length <= 1e-6 || opacity <= 1e-6 {
+            return (0.0, 0.0);
+        }
+        let angle_rad = params
+            .get_double("angle_deg", -45.0, -180.0, 180.0)
+            .to_radians();
+        let ref_dim = rect.width().min(rect.height()).max(1.0);
+        let dist = (length * ref_dim).min(MAX_LONG_CAST_PAD_PX);
+        let pad_x = (dist * angle_rad.cos().abs()).ceil();
+        let pad_y = (dist * angle_rad.sin().abs()).ceil();
+        (pad_x, pad_y)
+    }
+}
+
+impl EffectPlugin for LongCastEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: LONG_CAST_ID.to_owned(),
+            label: "Bulldog Long Cast".to_owned(),
+            grouping: "Bulldog Caeruleus Nebulosus".to_owned(),
+            description: "Extruded directional long shadow from alpha with configurable falloff, shadow-only mode, and RoD/RoI expansion.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "length",
+                    "Shadow Length",
+                    "Normalized extrusion length relative to the shorter frame dimension",
+                    0.18,
+                    0.0,
+                    0.75,
+                ),
+                ParamDescriptor::double(
+                    "angle_deg",
+                    "Cast Angle",
+                    "Direction of shadow extrusion in degrees (-45 casts down-right)",
+                    -45.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::double(
+                    "opacity",
+                    "Opacity",
+                    "Peak shadow opacity at the foreground base",
+                    0.75,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "decay",
+                    "Distance Decay",
+                    "Falloff exponent along shadow length (0 = solid flat graphic extrusion)",
+                    1.2,
+                    0.0,
+                    4.0,
+                ),
+                ParamDescriptor::rgba(
+                    "color",
+                    "Shadow Color",
+                    "Linear color tint of the extruded long shadow",
+                    DEFAULT_LONG_CAST_COLOR,
+                ),
+                ParamDescriptor::boolean(
+                    "shadow_only",
+                    "Shadow Only",
+                    "Output only the extruded long shadow without the foreground clip",
+                    false,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let shadow_only = params.get_bool("shadow_only", false);
+        let opacity = params.get_double("opacity", 0.75, 0.0, 1.0);
+        let length = params.get_double("length", 0.18, 0.0, 0.75);
+        if !shadow_only && (opacity <= 1e-6 || length <= 1e-6) {
+            Some(IdentityClip::Source)
+        } else {
+            None
+        }
+    }
+
+    fn region_of_definition(&self, src_rod: RectD, params: &ParamSet, _frame_time: f64) -> RectD {
+        let (pad_x, pad_y) = Self::expansion_padding(src_rod, params);
+        src_rod.expand(pad_x, pad_y)
+    }
+
+    fn regions_of_interest(
+        &self,
+        render_window: RectD,
+        params: &ParamSet,
+        _frame_time: f64,
+    ) -> RectD {
+        let (pad_x, pad_y) = Self::expansion_padding(render_window, params);
+        render_window.expand(pad_x, pad_y)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let length = params.get_double("length", 0.18, 0.0, 0.75) as f32;
+        let angle_rad = (params.get_double("angle_deg", -45.0, -180.0, 180.0) as f32).to_radians();
+        let opacity = params.get_double("opacity", 0.75, 0.0, 1.0) as f32;
+        let decay = params.get_double("decay", 1.2, 0.0, 4.0) as f32;
+        let [cr, cg, cb, ca] = params.get_rgba("color", DEFAULT_LONG_CAST_COLOR);
+        let shadow_only = params.get_bool("shadow_only", false);
+
+        if !shadow_only && (opacity <= 1e-6 || length <= 1e-6) {
+            return output.copy_from(src);
+        }
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        if opacity <= 1e-6 || length <= 1e-6 {
+            return Ok(());
+        }
+
+        let ref_dim = width.min(height) as f32;
+        let len_px = (length * ref_dim).min(MAX_LONG_CAST_PAD_PX as f32);
+        let steps = (len_px.ceil() as usize).clamp(1, MAX_LONG_CAST_STEPS);
+        let inv_steps = 1.0 / steps as f32;
+
+        // Shadow casts along (+cos, +sin), so each pixel marches backwards along (-cos, -sin).
+        let max_x = (width.saturating_sub(1)).max(1) as f32;
+        let max_y = (height.saturating_sub(1)).max(1) as f32;
+        let back_du = safe_div_f32(-angle_rad.cos() * len_px, max_x, 0.0);
+        let back_dv = safe_div_f32(-angle_rad.sin() * len_px, max_y, 0.0);
+        let eff_opacity = safe_clamp_f32(opacity * ca, 0.0, 1.0);
+
+        // Precompute bounded per-step attenuation weights once on stack (zero heap allocation).
+        let mut weights = [0.0_f32; MAX_LONG_CAST_STEPS];
+        for (i, w_slot) in weights.iter_mut().take(steps).enumerate() {
+            let frac = (i + 1) as f32 * inv_steps;
+            *w_slot = if decay <= 1e-4 {
+                1.0
+            } else {
+                (1.0 - frac).max(0.0).powf(decay)
+            };
+        }
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v0 = if height > 1 { y as f32 / max_y } else { 0.5 };
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let u0 = if width > 1 { x as f32 / max_x } else { 0.5 };
+                let mut best = 0.0_f32;
+
+                for (i, &w_step) in weights.iter().take(steps).enumerate() {
+                    if w_step <= best {
+                        break;
+                    }
+                    let frac = (i + 1) as f32 * inv_steps;
+                    let su = u0 + back_du * frac;
+                    let sv = v0 + back_dv * frac;
+                    if !(0.0..=1.0).contains(&su) || !(0.0..=1.0).contains(&sv) {
+                        break;
+                    }
+                    let sample_a = src.sample_bilinear(su, sv, false).a;
+                    let candidate = sample_a * w_step;
+                    if candidate > best {
+                        best = candidate;
+                    }
+                }
+
+                let shadow_px =
+                    Rgba32F::new(cr, cg, cb, safe_clamp_f32(best * eff_opacity, 0.0, 1.0));
+                *o = if shadow_only {
+                    shadow_px
+                } else {
+                    s.sanitized().over(shadow_px)
+                };
+            }
+        })
+    }
+}
+
 /// Instantiates every plugin in the Caeruleus Nebulosus suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
@@ -1424,6 +1635,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(InsetFrameEffect),
         Box::new(EdgeStrokeEffect),
         Box::new(LumaUnmultEffect),
+        Box::new(LongCastEffect),
     ]
 }
 
@@ -1469,6 +1681,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(LumaUnmultEffect)
+    ),
+    (
+        CAERULEUS_LONG_CAST,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.long_cast",
+        1,
+        0,
+        || Box::new(LongCastEffect)
     ),
 );
 
@@ -1810,5 +2029,66 @@ mod tests {
             .render(&inputs, &mut out, &floor_p, &ctx, &mut pool)
             .unwrap();
         assert_eq!(out.get_pixel(1, 0).unwrap(), Rgba32F::TRANSPARENT);
+    }
+
+    #[test]
+    fn long_cast_extrudes_directional_shadow_expands_rod_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = LongCastEffect;
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&params, 0.0), None);
+        let rod = effect.region_of_definition(RectD::new(0.0, 0.0, 100.0, 100.0), &params, 0.0);
+        assert!(rod.x1 < 0.0 && rod.x2 > 100.0 && rod.y1 < 0.0 && rod.y2 > 100.0);
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(48, 48).unwrap();
+        src.pixels_mut().fill(Rgba32F::TRANSPARENT);
+        for y in 26..=32u32 {
+            for x in 16..=22u32 {
+                src.set_pixel(x, y, Rgba32F::WHITE);
+            }
+        }
+
+        // Cast down-right (-45 deg) with length 0.3 (~14.4 px).
+        params.insert("length", ParamValue::Double(0.3));
+        params.insert("angle_deg", ParamValue::Double(-45.0));
+        params.insert("opacity", ParamValue::Double(0.9));
+        params.insert("decay", ParamValue::Double(1.0));
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 48, 48),
+            rod: RectD::new(0.0, 0.0, 48.0, 48.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out, &params, &ctx, &mut pool)
+            .unwrap();
+
+        // Foreground stays white; near & mid points along down-right ray have decaying shadow;
+        // opposite up-left direction stays transparent.
+        assert!(out.get_pixel(19, 29).unwrap().r > 0.95);
+        let near = out.get_pixel(24, 24).unwrap();
+        let far = out.get_pixel(28, 20).unwrap();
+        assert!(
+            near.a > far.a && far.a > 0.05 && near.r < 0.1,
+            "expected monotonic decaying long shadow: near={near:?} far={far:?}"
+        );
+        assert_eq!(out.get_pixel(12, 36).unwrap(), Rgba32F::TRANSPARENT);
+
+        // Identity when opacity == 0 and shadow_only == false.
+        params.insert("opacity", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&params, 0.0), Some(IdentityClip::Source));
     }
 }

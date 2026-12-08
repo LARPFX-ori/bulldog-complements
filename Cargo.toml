@@ -33,6 +33,7 @@ authors = ["Bulldog Complements Contributors"]
 
 [workspace.dependencies]
 rayon = "1.10"
+ab_glyph = "0.2"
 bulldog_core = { path = "crates/bulldog_core" }
 bulldog_ofx = { path = "crates/bulldog_ofx" }
 continuus = { path = "crates/continuus" }

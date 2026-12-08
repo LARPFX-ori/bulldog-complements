@@ -12,6 +12,7 @@ name = "caeruleus_nebulosus"
 crate-type = ["rlib"]
 
 [dependencies]
+ab_glyph = { workspace = true }
 bulldog_core = { workspace = true }
 bulldog_ofx = { workspace = true }
 

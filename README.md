@@ -10,21 +10,34 @@ Coleção open-source de plug-ins nativos **OpenFX (OFX 1.4)** de efeitos visuai
 - **Desempenho em Qualquer Hardware:** Paralelismo seguro por linhas com `rayon`, pool de buffers reutilizáveis por instância, cancelamento cooperativo (`OfxAbort`) e arquitetura pronta para aceleração GPU com fallback obrigatório em CPU.
 - **Um `.ofx.bundle` por Suíte:** Identificadores OpenFX sob o namespace `br.com.bulldog.complements.*`.
 
-## Suítes da Coleção
+## Suítes da Coleção (45 Plug-ins OpenFX 1.4)
 
-| Suíte | Crate | Bundle OpenFX | Domínio |
+A coleção conta atualmente com **45 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
+
+| Suíte | Crate | Bundle OpenFX | Plug-ins | Domínio |
+| --- | --- | --- | :-: | --- |
+| **Continuus** | `continuus` | `BulldogContinuus.ofx.bundle` | 5 | Acabamento, desfoque, estilização, distorção, restauração e compositing multiuso |
+| **Sapphirus** | `sapphirus` | `BulldogSapphirus.ofx.bundle` | 5 | Óptica de precisão, glows HDR, lens flares procedurais, aberração cromática e luz volumétrica |
+| **Dulcia Nitentia** | `dulcia_nitentia` | `BulldogDulciaNitentia.ofx.bundle` | 8 | Color grading, emulação de película, curvas tonais, halation, vinhetas ópticas e grão físico |
+| **Caeruleus Nebulosus** | `caeruleus_nebulosus` | `BulldogCaeruleusNebulosus.ofx.bundle` | 5 | Utilitários de produção, mattes/enquadramento, títulos, PiP e ajustes rápidos |
+| **3D Transitions** | `transitions_3d` | `BulldogTransitions3d.ofx.bundle` | 4 | Transições espaciais e geométricas 3D em perspectiva (`OfxImageEffectContextTransition`) |
+| **TrackerMan** | `tracker_man` | `BulldogTrackerMan.ofx.bundle` | 3 | Rastreamento planar, transformações projetivas (*corner pin*), estabilização e rotoscopia |
+| **Glass Brokers** | `glass_brokers` | `BulldogGlassBrokers.ofx.bundle` | 5 | Facetas 3D, fraturas, extrusões, refração e transições geométricas estilizadas |
+| **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | 8 | Estilização retrô/analógica (CRT, sinal, varredura, glitch), HUDs e motion graphics |
+| **Particulae Legales** | `particulae_legales` | `BulldogParticulaeLegales.ofx.bundle` | 2 | Sistemas determinísticos de partículas procedurais (brasas, fumaça, faíscas, atmosferas) |
+
+Consulte a lista completa de plug-ins implementados, contextos, comportamento de RoD/RoI, `IsIdentity` e identificadores OpenFX em [`CATALOG.md`](CATALOG.md).
+
+## Matriz de Hosts e Plataformas
+
+| Host / Ambiente | Plataforma | Status | Observações |
 | --- | --- | --- | --- |
-| **Continuus** | `continuus` | `BulldogContinuus.ofx.bundle` | Acabamento, desfoque, estilização, distorção, restauração e compositing multiuso |
-| **Sapphirus** | `sapphirus` | `BulldogSapphirus.ofx.bundle` | Óptica de precisão, glows HDR, lens flares procedurais, aberração cromática e luz volumétrica |
-| **Dulcia Nitentia** | `dulcia_nitentia` | `BulldogDulciaNitentia.ofx.bundle` | Color grading, emulação de película, curvas tonais, halation, vinhetas ópticas e grão físico |
-| **Caeruleus Nebulosus** | `caeruleus_nebulosus` | `BulldogCaeruleusNebulosus.ofx.bundle` | Utilitários de produção, mattes/enquadramento, títulos, PiP e ajustes rápidos |
-| **3D Transitions** | `transitions_3d` | `BulldogTransitions3d.ofx.bundle` | Transições espaciais e geométricas 3D em perspectiva (`OfxImageEffectContextTransition`) |
-| **TrackerMan** | `tracker_man` | `BulldogTrackerMan.ofx.bundle` | Rastreamento planar, transformações projetivas (*corner pin*), estabilização e rotoscopia |
-| **Glass Brokers** | `glass_brokers` | `BulldogGlassBrokers.ofx.bundle` | Facetas 3D, fraturas, extrusões, refração e transições geométricas estilizadas |
-| **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | Estilização retrô/analógica (CRT, sinal, varredura, glitch), HUDs e motion graphics |
-| **Particulae Legales** | `particulae_legales` | `BulldogParticulaeLegales.ofx.bundle` | Sistemas determinísticos de partículas procedurais (brasas, fumaça, faíscas, atmosferas) |
-
-Consulte a lista completa de plug-ins implementados e seus identificadores OpenFX em [`CATALOG.md`](CATALOG.md).
+| **Natron 2.5** | Linux (`x86_64`) | Validado | Carregamento dos 9 `.ofx.bundle` e renderização validados em host real |
+| **Mock Host OpenFX 1.4 (`bulldog_ofx`)** | Windows (`x86_64`) & Linux (`x86_64`) | CI contínua | Ciclo de vida C ABI completo, entradas hostis, strides negativos e `OfxAbort` |
+| **DaVinci Resolve** | Windows / Linux | Planejado | Validação de premult, RoD/RoI, transições e UI de `Point2D`/`Rgba` |
+| **VEGAS Pro / Neoveg** | Windows | Planejado | Validação dos 9 `.ofx.bundle`, desempenho de playback e scrub rápido |
+| **Natron 2.5** | Windows | Planejado | Validação de empacotamento nativo Windows |
+| **macOS Universal (`arm64` + `x86_64`)** | macOS | Pausado | Build pausado na CI até disponibilidade de validação em host real macOS |
 
 ## Compilação, Testes e Empacotamento `.ofx.bundle`
 

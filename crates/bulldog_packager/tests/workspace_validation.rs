@@ -122,7 +122,7 @@ fn all_exported_ofx_plugins() -> Vec<(*const OfxPlugin, EffectContext)> {
 #[test]
 fn all_nine_suites_pass_global_descriptor_validation() {
     let plugins = all_plugins();
-    assert_eq!(plugins.len(), 64);
+    assert_eq!(plugins.len(), 65);
     let descriptors: Vec<_> = plugins.iter().map(|p| p.descriptor()).collect();
     if let Err(errs) = validate_suite(&descriptors) {
         panic!("suite validation failed: {errs:?}");

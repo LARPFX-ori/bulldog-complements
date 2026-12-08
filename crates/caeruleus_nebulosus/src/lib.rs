@@ -10,6 +10,9 @@
     clippy::unreachable
 )]
 
+pub mod split_layout;
+pub use split_layout::{SPLIT_LAYOUT_ID, SplitLayoutEffect};
+
 use core::f32::consts::{PI, TAU};
 
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
@@ -1636,6 +1639,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(EdgeStrokeEffect),
         Box::new(LumaUnmultEffect),
         Box::new(LongCastEffect),
+        Box::new(SplitLayoutEffect),
     ]
 }
 
@@ -1688,6 +1692,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(LongCastEffect)
+    ),
+    (
+        CAERULEUS_SPLIT_LAYOUT,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.split_layout",
+        1,
+        0,
+        || Box::new(SplitLayoutEffect)
     ),
 );
 

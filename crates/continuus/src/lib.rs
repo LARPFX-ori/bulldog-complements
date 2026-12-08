@@ -10,7 +10,9 @@
     clippy::unreachable
 )]
 
+pub mod displacement_map;
 pub mod light_wrap;
+pub use displacement_map::{DISPLACEMENT_MAP_ID, DisplacementMapEffect};
 pub use light_wrap::{LIGHT_WRAP_ID, LightWrapEffect};
 
 use core::f32::consts::{PI, TAU};
@@ -1448,6 +1450,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(ReliefEmbossEffect),
         Box::new(BlurDissolveTransition),
         Box::new(LightWrapEffect),
+        Box::new(DisplacementMapEffect),
     ]
 }
 
@@ -1515,6 +1518,13 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(LightWrapEffect)
     ),
+    (
+        CONTINUUS_DISPLACEMENT_MAP,
+        c"br.com.bulldog.complements.continuus.displacement_map",
+        1,
+        0,
+        || Box::new(DisplacementMapEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -1531,7 +1541,7 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 9);
+        assert_eq!(ofx_plugin_count(), 10);
         assert!(!ofx_plugin(0).is_null());
         assert!(ofx_plugin(-1).is_null());
         assert!(!ofx_plugin(1).is_null());
@@ -1542,7 +1552,8 @@ mod tests {
         assert!(!ofx_plugin(6).is_null());
         assert!(!ofx_plugin(7).is_null());
         assert!(!ofx_plugin(8).is_null());
-        assert!(ofx_plugin(9).is_null());
+        assert!(!ofx_plugin(9).is_null());
+        assert!(ofx_plugin(10).is_null());
     }
 
     #[test]

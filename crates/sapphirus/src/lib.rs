@@ -1340,6 +1340,391 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
         .collect()
 }
 
+/// OpenFX identifier for the Sapphirus Procedural Flare effect.
+pub const PROCEDURAL_FLARE_ID: &str = "br.com.bulldog.complements.sapphirus.procedural_flare";
+
+const PROCEDURAL_FLARE_GHOSTS: usize = 9;
+const DEFAULT_FLARE_COLOR: [f64; 4] = [1.0, 0.88, 0.72, 1.0];
+
+#[derive(Clone, Copy)]
+struct FlareGhost {
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    softness: f32,
+    ring_mix: f32,
+    weight: f32,
+    tint: [f32; 3],
+    disp_shift: f32,
+}
+
+#[inline]
+fn smoothstep01(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = safe_clamp_f32(safe_div_f32(x - edge0, edge1 - edge0, 0.0), 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn polygon_radial_distance(dx: f32, dy: f32, blades: f32, rot: f32) -> f32 {
+    let r = (dx * dx + dy * dy).sqrt();
+    if r <= 1e-6 {
+        return 0.0;
+    }
+    let seg = safe_div_f32(TAU, blades, TAU / 6.0);
+    let ang = (dy.atan2(dx) + rot + 0.5 * seg).rem_euclid(seg) - 0.5 * seg;
+    r * ang.cos()
+}
+
+impl FlareGhost {
+    #[inline]
+    fn evaluate_channel(
+        &self,
+        px: f32,
+        py: f32,
+        axis_dir: [f32; 2],
+        ch_offset: f32,
+        blades: f32,
+        rot: f32,
+    ) -> f32 {
+        let gx = self.cx + axis_dir[0] * self.disp_shift * ch_offset;
+        let gy = self.cy + axis_dir[1] * self.disp_shift * ch_offset;
+        let dx = px - gx;
+        let dy = py - gy;
+        let bound = self.radius + self.softness;
+        if dx.abs() > bound || dy.abs() > bound {
+            return 0.0;
+        }
+        let d = polygon_radial_distance(dx, dy, blades, rot);
+        if d >= bound {
+            return 0.0;
+        }
+        let fill = 1.0 - smoothstep01((self.radius - self.softness).max(0.0), bound, d);
+        let inner_r = self.radius * 0.78;
+        let rim = smoothstep01((inner_r - self.softness).max(0.0), self.radius, d) * fill;
+        let shaped = fill * (1.0 - 0.65 * self.ring_mix) + rim * (0.85 * self.ring_mix);
+        shaped * self.weight
+    }
+}
+
+/// Fully analytical procedural optical lens flare with core glow, anamorphic streak,
+/// spectral diffraction ring, and polygonal aperture ghosts along the optical axis.
+#[derive(Debug, Default)]
+pub struct ProceduralFlareEffect;
+
+impl EffectPlugin for ProceduralFlareEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: PROCEDURAL_FLARE_ID.to_owned(),
+            label: "Bulldog Procedural Flare".to_owned(),
+            grouping: "Bulldog Sapphirus".to_owned(),
+            description: "Analytical optical lens flare with core bloom, anamorphic streak, diffraction ring, and polygonal aperture ghosts in linear light.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::point2d(
+                    "source",
+                    "Light Source",
+                    "Normalized position of the primary flare source",
+                    [0.28, 0.72],
+                    [-0.5, -0.5],
+                    [1.5, 1.5],
+                ),
+                ParamDescriptor::point2d(
+                    "pivot",
+                    "Optical Pivot",
+                    "Lens optical center through which aperture ghosts reflect",
+                    [0.5, 0.5],
+                    [0.0, 0.0],
+                    [1.0, 1.0],
+                ),
+                ParamDescriptor::double(
+                    "intensity",
+                    "Intensity",
+                    "Master linear emission strength of the flare (0 = off)",
+                    0.85,
+                    0.0,
+                    3.0,
+                ),
+                ParamDescriptor::double(
+                    "scale",
+                    "Scale",
+                    "Overall size multiplier for core, halo ring, and aperture ghosts",
+                    1.0,
+                    0.2,
+                    3.0,
+                ),
+                ParamDescriptor::double(
+                    "streak_strength",
+                    "Anamorphic Streak",
+                    "Intensity of the horizontal optical streak through the light source",
+                    0.65,
+                    0.0,
+                    2.0,
+                ),
+                ParamDescriptor::double(
+                    "ghost_intensity",
+                    "Aperture Ghosts",
+                    "Intensity of polygonal diaphragm reflections along the optical axis",
+                    0.65,
+                    0.0,
+                    2.0,
+                ),
+                ParamDescriptor::int(
+                    "aperture_blades",
+                    "Aperture Blades",
+                    "Number of diaphragm blades shaping polygonal lens ghosts",
+                    6,
+                    5,
+                    8,
+                ),
+                ParamDescriptor::double(
+                    "chromatic_dispersion",
+                    "Chromatic Dispersion",
+                    "Spectral R/G/B separation on the diffraction ring and lens ghosts",
+                    0.45,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::rgba(
+                    "color",
+                    "Flare Color",
+                    "Primary linear light source tint",
+                    DEFAULT_FLARE_COLOR,
+                ),
+                ParamDescriptor::choice(
+                    "blend_mode",
+                    "Blend Mode",
+                    "How flare light composites with the source image",
+                    0,
+                    &["Add", "Screen"],
+                ),
+                ParamDescriptor::int(
+                    "seed",
+                    "Seed",
+                    "Deterministic seed varying ghost spacing, sizing, and coating tint",
+                    19,
+                    0,
+                    999_999,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("intensity", 0.85, 0.0, 3.0) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let intensity = params.get_double("intensity", 0.85, 0.0, 3.0) as f32;
+        if intensity <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let [src_u, src_v] = params.get_point2d("source", [0.28, 0.72], [-0.5, -0.5], [1.5, 1.5]);
+        let [piv_u, piv_v] = params.get_point2d("pivot", [0.5, 0.5], [0.0, 0.0], [1.0, 1.0]);
+        let scale = params.get_double("scale", 1.0, 0.2, 3.0) as f32;
+        let streak_strength = params.get_double("streak_strength", 0.65, 0.0, 2.0) as f32;
+        let ghost_intensity = params.get_double("ghost_intensity", 0.65, 0.0, 2.0) as f32;
+        let blades = params.get_int("aperture_blades", 6, 5, 8) as f32;
+        let dispersion = params.get_double("chromatic_dispersion", 0.45, 0.0, 1.0) as f32;
+        let [cr, cg, cb, _] = params.get_rgba("color", DEFAULT_FLARE_COLOR);
+        let screen_blend = params.get_choice("blend_mode", 0, 2) == 1;
+        let seed = params.get_int("seed", 19, 0, 999_999) as u64;
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let aspect = safe_div_f32(width as f32, height as f32, 1.0);
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+
+        let sx = src_u * aspect;
+        let sy = src_v;
+        let px_piv = piv_u * aspect;
+        let py_piv = piv_v;
+        let axis_x = px_piv - sx;
+        let axis_y = py_piv - sy;
+        let axis_len = (axis_x * axis_x + axis_y * axis_y).sqrt();
+        let (axis_dir_x, axis_dir_y) = if axis_len > 1e-5 {
+            (axis_x / axis_len, axis_y / axis_len)
+        } else {
+            (1.0, 0.0)
+        };
+
+        // Precompute bounded deterministic aperture ghosts along the optical axis (zero heap alloc).
+        let base_t: [f32; PROCEDURAL_FLARE_GHOSTS] =
+            [0.36, 0.58, 0.82, 1.18, 1.42, 1.68, 1.94, 2.18, 2.46];
+        let base_r: [f32; PROCEDURAL_FLARE_GHOSTS] = [
+            0.024, 0.042, 0.018, 0.032, 0.068, 0.028, 0.092, 0.052, 0.115,
+        ];
+        let mut ghosts = [FlareGhost {
+            cx: 0.0,
+            cy: 0.0,
+            radius: 0.01,
+            softness: 0.005,
+            ring_mix: 0.0,
+            weight: 0.0,
+            tint: [1.0, 1.0, 1.0],
+            disp_shift: 0.0,
+        }; PROCEDURAL_FLARE_GHOSTS];
+
+        let hash_unit = |salt: u64| -> f32 {
+            let h = hash_u64(seed.wrapping_mul(0x9e37_79b9).wrapping_add(salt));
+            ((h >> 40) as f32) * (1.0 / 16_777_216.0)
+        };
+
+        for (i, slot) in ghosts.iter_mut().enumerate() {
+            let h0 = hash_unit((i as u64 + 1) * 17);
+            let h1 = hash_unit((i as u64 + 1) * 31);
+            let h2 = hash_unit((i as u64 + 1) * 53);
+            let t_pos = base_t.get(i).copied().unwrap_or(1.0) + (h0 - 0.5) * 0.12;
+            let rad = base_r.get(i).copied().unwrap_or(0.04) * (0.82 + 0.36 * h1) * scale;
+            // Alternate warm amber, cyan, and magenta anti-reflective lens coatings.
+            let tint = match i % 3 {
+                0 => [0.65 + 0.35 * cr, 0.85 + 0.15 * cg, 1.0],
+                1 => [1.0, 0.72 + 0.25 * cg, 0.45 + 0.2 * cb],
+                _ => [0.55 + 0.25 * cr, 1.0, 0.78 + 0.2 * cb],
+            };
+            *slot = FlareGhost {
+                cx: sx + axis_x * t_pos,
+                cy: sy + axis_y * t_pos,
+                radius: rad.max(0.004),
+                softness: (rad * 0.18).max(0.003),
+                ring_mix: if i % 2 == 0 { 0.85 } else { 0.25 + 0.35 * h2 },
+                weight: ghost_intensity
+                    * (0.11 + 0.12 * (1.0 - (t_pos - 1.35).abs() * 0.35).max(0.2)),
+                tint,
+                disp_shift: dispersion * rad * 0.24,
+            };
+        }
+
+        let core_r = (0.045 * scale).max(0.005);
+        let inv_core_r2 = safe_div_f32(1.0, core_r * core_r, 1.0);
+        let halo_r = (0.16 * scale).max(0.01);
+        let inv_halo_r = safe_div_f32(1.0, halo_r, 1.0);
+        let ring_r = 0.24 * scale;
+        let inv_ring_w = safe_div_f32(1.0, (0.022 * scale).max(0.004), 1.0);
+        let ring_disp = 0.022 * scale * dispersion;
+        let streak_w = (0.55 * scale).max(0.02);
+        let streak_h = (0.009 * scale).max(0.002);
+        let inv_streak_w = safe_div_f32(1.0, streak_w, 1.0);
+        let inv_streak_h = safe_div_f32(1.0, streak_h, 1.0);
+        let blade_rot = (seed % 360) as f32 * 0.017_453_3;
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let py = (y as f32 + 0.5) * inv_h;
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let px = (x as f32 + 0.5) * inv_w * aspect;
+                let dx = px - sx;
+                let dy = py - sy;
+                let r2 = dx * dx + dy * dy;
+                let r = r2.sqrt();
+
+                // 1. Hot specular core + smooth inverse-power bloom + aperture diffraction spikes.
+                let core = (-r2 * inv_core_r2).exp() * 1.45;
+                let rn = r * inv_halo_r;
+                let halo = 0.36 / (1.0 + rn * rn * (1.0 + 0.35 * rn));
+                let theta = dy.atan2(dx);
+                let spike_lobe = (theta * blades + blade_rot).cos().abs().powf(14.0);
+                let spikes = spike_lobe * (0.28 / (1.0 + rn * 2.4)) * (-rn * 0.9).exp();
+
+                let primary = core + halo + spikes;
+                let mut er = cr * primary;
+                let mut eg = cg * primary;
+                let mut eb = cb * primary;
+
+                // 2. Anamorphic horizontal streak with subtle cool optical coating.
+                if streak_strength > 1e-5 {
+                    let sy_fall = (-dy.abs() * inv_streak_h).exp();
+                    let sx_n = dx * inv_streak_w;
+                    let streak = sy_fall / (1.0 + sx_n * sx_n) * 0.55 * streak_strength;
+                    er += (0.55 * cr + 0.25) * streak;
+                    eg += (0.75 * cg + 0.20) * streak;
+                    eb += (0.85 * cb + 0.35) * streak;
+                }
+
+                // 3. Spectral diffraction ring around the light source.
+                let dr_r = ((r - (ring_r + ring_disp)) * inv_ring_w).powi(2);
+                let dr_g = ((r - ring_r) * inv_ring_w).powi(2);
+                let dr_b = ((r - (ring_r - ring_disp)) * inv_ring_w).powi(2);
+                er += (-dr_r).exp() * 0.14 * cr;
+                eg += (-dr_g).exp() * 0.14 * cg;
+                eb += (-dr_b).exp() * 0.14 * cb;
+
+                // 4. Polygonal aperture ghosts along the optical axis.
+                if ghost_intensity > 1e-5 {
+                    let axis_dir = [axis_dir_x, axis_dir_y];
+                    for ghost in &ghosts {
+                        if dispersion <= 1e-4 {
+                            let g =
+                                ghost.evaluate_channel(px, py, axis_dir, 0.0, blades, blade_rot);
+                            if g > 0.0 {
+                                er += g * ghost.tint[0];
+                                eg += g * ghost.tint[1];
+                                eb += g * ghost.tint[2];
+                            }
+                        } else {
+                            let gr =
+                                ghost.evaluate_channel(px, py, axis_dir, 1.0, blades, blade_rot);
+                            let gg =
+                                ghost.evaluate_channel(px, py, axis_dir, 0.0, blades, blade_rot);
+                            let gb =
+                                ghost.evaluate_channel(px, py, axis_dir, -1.0, blades, blade_rot);
+                            er += gr * ghost.tint[0];
+                            eg += gg * ghost.tint[1];
+                            eb += gb * ghost.tint[2];
+                        }
+                    }
+                }
+
+                er = sanitize_f32(er * intensity, 0.0).max(0.0);
+                eg = sanitize_f32(eg * intensity, 0.0).max(0.0);
+                eb = sanitize_f32(eb * intensity, 0.0).max(0.0);
+
+                let clean = s.sanitized();
+                // Zero-out invisible RGB on fully transparent pixels before compositing.
+                let base_r = if clean.a > 1e-6 { clean.r } else { 0.0 };
+                let base_g = if clean.a > 1e-6 { clean.g } else { 0.0 };
+                let base_b = if clean.a > 1e-6 { clean.b } else { 0.0 };
+
+                let (or, og, ob) = if screen_blend {
+                    (
+                        base_r + er * (1.0 - safe_clamp_f32(base_r, 0.0, 1.0)),
+                        base_g + eg * (1.0 - safe_clamp_f32(base_g, 0.0, 1.0)),
+                        base_b + eb * (1.0 - safe_clamp_f32(base_b, 0.0, 1.0)),
+                    )
+                } else {
+                    (base_r + er, base_g + eg, base_b + eb)
+                };
+
+                let emit_a = safe_clamp_f32(er.max(eg).max(eb), 0.0, 1.0);
+                let out_a = safe_clamp_f32(clean.a + emit_a * (1.0 - clean.a), 0.0, 1.0);
+                *o = Rgba32F::new(or, og, ob, out_a);
+            }
+        })
+    }
+}
+
 /// Instantiates every plugin in the Sapphirus suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
@@ -1349,6 +1734,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(ChromaticSplitEffect),
         Box::new(RadialBeamsEffect),
         Box::new(StarGlintEffect),
+        Box::new(ProceduralFlareEffect),
     ]
 }
 
@@ -1387,6 +1773,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(StarGlintEffect)
+    ),
+    (
+        SAPPHIRUS_PROCEDURAL_FLARE,
+        c"br.com.bulldog.complements.sapphirus.procedural_flare",
+        1,
+        0,
+        || Box::new(ProceduralFlareEffect)
     ),
 );
 
@@ -1755,6 +2148,86 @@ mod tests {
         assert!(
             far_arm.r > far_arm.b,
             "expected spectral dispersion (R > B) at tip: {far_arm:?}"
+        );
+    }
+
+    #[test]
+    fn procedural_flare_renders_core_anamorphic_streak_axis_ghosts_and_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = ProceduralFlareEffect;
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&params, 0.0), None);
+        params.insert("intensity", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&params, 0.0), Some(IdentityClip::Source));
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(64, 48).unwrap();
+        src.pixels_mut().fill(Rgba32F::TRANSPARENT);
+
+        let mut active = ParamSet::defaults_from(&effect.descriptor().params);
+        active.insert("source", ParamValue::Point2D([0.25, 0.75]));
+        active.insert("pivot", ParamValue::Point2D([0.5, 0.5]));
+        active.insert("intensity", ParamValue::Double(1.2));
+        active.insert("streak_strength", ParamValue::Double(1.0));
+        active.insert("ghost_intensity", ParamValue::Double(1.2));
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: bulldog_core::RectI::new(0, 0, 64, 48),
+            rod: RectD::new(0.0, 0.0, 64.0, 48.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out_with_ghosts = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out_with_ghosts, &active, &ctx, &mut pool)
+            .unwrap();
+
+        let mut no_ghost_params = active.clone();
+        no_ghost_params.insert("ghost_intensity", ParamValue::Double(0.0));
+        let mut out_no_ghosts = pool.acquire(1, 1).unwrap();
+        effect
+            .render(
+                &inputs,
+                &mut out_no_ghosts,
+                &no_ghost_params,
+                &ctx,
+                &mut pool,
+            )
+            .unwrap();
+
+        // Source core at (16, 36) is bright and peaks higher than off-axis corners.
+        let core_px = out_with_ghosts.get_pixel(16, 36).unwrap();
+        let off_axis_corner = out_with_ghosts.get_pixel(4, 4).unwrap();
+        assert!(
+            core_px.r > 1.0 && core_px.r > off_axis_corner.r * 5.0,
+            "core={core_px:?} corner={off_axis_corner:?}"
+        );
+
+        // Opposite quadrant along optical axis (source (0.25, 0.75) -> pivot (0.5, 0.5) -> (0.75, 0.25))
+        // receives polygonal aperture ghost energy when ghost_intensity > 0.
+        let opposite_energy = |frame: &LinearFrame| -> f32 {
+            let mut sum = 0.0_f32;
+            for y in 4..24u32 {
+                for x in 36..60u32 {
+                    let p = frame.get_pixel(x, y).unwrap_or(Rgba32F::TRANSPARENT);
+                    sum += p.r + p.g + p.b;
+                }
+            }
+            sum
+        };
+        assert!(
+            opposite_energy(&out_with_ghosts) > opposite_energy(&out_no_ghosts) + 1.0,
+            "aperture ghosts should illuminate opposite optical-axis quadrant"
         );
     }
 }

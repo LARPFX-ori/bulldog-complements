@@ -1623,6 +1623,247 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
         .collect()
 }
 
+/// OpenFX identifier for the Dulcia Nitentia Filmic Curve tone mapper.
+pub const FILMIC_CURVE_ID: &str = "br.com.bulldog.complements.dulcia_nitentia.filmic_curve";
+
+const FILMIC_PIVOT: f32 = 0.18;
+
+#[inline]
+fn eval_filmic_channel(x: f32, contrast: f32, toe: f32, shoulder: f32, white_point: f32) -> f32 {
+    let mut v = sanitize_f32(x, 0.0).max(0.0);
+    if v <= 1e-7 {
+        return 0.0;
+    }
+
+    // Midtone contrast pivoted around 18% photographic middle grey.
+    if (contrast - 1.0).abs() > 1e-5 {
+        v = FILMIC_PIVOT * (v / FILMIC_PIVOT).powf(contrast);
+    }
+
+    // Smooth filmic toe deepening shadows while preserving continuity at 0 and middle grey.
+    if toe > 1e-5 {
+        let toe_k = 0.045 * toe;
+        let p = toe * 0.55;
+        let scale_anchor = (FILMIC_PIVOT / (FILMIC_PIVOT + toe_k)).powf(p);
+        let shaped = v * (v / (v + toe_k)).powf(p);
+        v = safe_div_f32(shaped, scale_anchor, shaped);
+    }
+
+    // Smooth rational HDR shoulder compressing highlights cleanly toward display white.
+    if shoulder > 1e-5 {
+        let w = white_point.max(1.0);
+        let inv_w2 = 1.0 / (w * w);
+        let raw_sh = (v * (1.0 + v * inv_w2)) / (1.0 + v);
+        let white_val = (w * (1.0 + w * inv_w2)) / (1.0 + w);
+        let norm_sh = safe_div_f32(raw_sh, white_val, raw_sh);
+        v = v + (norm_sh - v) * shoulder;
+    }
+
+    sanitize_f32(v, 0.0).max(0.0)
+}
+
+/// Parametric filmic S-curve tone mapper with independent shadow/highlight recovery,
+/// toe/shoulder HDR-to-SDR roll-off, and optical highlight desaturation in linear light.
+#[derive(Debug, Default)]
+pub struct FilmicCurveEffect;
+
+impl EffectPlugin for FilmicCurveEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: FILMIC_CURVE_ID.to_owned(),
+            label: "Bulldog Filmic Curve".to_owned(),
+            grouping: "Bulldog Dulcia Nitentia".to_owned(),
+            description: "Parametric filmic tone curve with independent shadow and highlight recovery, toe/shoulder HDR compression, and natural highlight desaturation.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "exposure",
+                    "Exposure (Stops)",
+                    "Linear exposure adjustment in photographic stops",
+                    0.0,
+                    -4.0,
+                    4.0,
+                ),
+                ParamDescriptor::double(
+                    "contrast",
+                    "Midtone Contrast",
+                    "Contrast slope pivoted around 18% middle grey",
+                    1.0,
+                    0.4,
+                    2.2,
+                ),
+                ParamDescriptor::double(
+                    "shadows",
+                    "Shadow Recovery",
+                    "Independent low-luminance lift (+) or crush (-)",
+                    0.0,
+                    -1.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "highlights",
+                    "Highlight Recovery",
+                    "Independent high-luminance pull-down (-) or boost (+)",
+                    0.0,
+                    -1.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "toe_strength",
+                    "Filmic Toe",
+                    "Emulsion shadow toe compression strength",
+                    0.25,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "shoulder_strength",
+                    "Filmic Shoulder",
+                    "Soft HDR highlight roll-off compression into SDR range",
+                    0.55,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "white_point",
+                    "White Point",
+                    "Scene-linear white ceiling mapped smoothly to display white",
+                    4.0,
+                    1.0,
+                    16.0,
+                ),
+                ParamDescriptor::double(
+                    "highlight_desat",
+                    "Highlight Roll-Off Desat",
+                    "Optical highlight desaturation toward neutral white near peak luminance",
+                    0.35,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "mix",
+                    "Mix",
+                    "Blend between original frame (0.0) and filmic tone curve (1.0)",
+                    1.0,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0);
+        if mix <= 1e-6 {
+            return Some(IdentityClip::Source);
+        }
+        let exposure = params.get_double("exposure", 0.0, -4.0, 4.0);
+        let contrast = params.get_double("contrast", 1.0, 0.4, 2.2);
+        let shadows = params.get_double("shadows", 0.0, -1.0, 1.0);
+        let highlights = params.get_double("highlights", 0.0, -1.0, 1.0);
+        let toe = params.get_double("toe_strength", 0.25, 0.0, 1.0);
+        let shoulder = params.get_double("shoulder_strength", 0.55, 0.0, 1.0);
+        let desat = params.get_double("highlight_desat", 0.35, 0.0, 1.0);
+        if exposure.abs() <= 1e-6
+            && (contrast - 1.0).abs() <= 1e-6
+            && shadows.abs() <= 1e-6
+            && highlights.abs() <= 1e-6
+            && toe <= 1e-6
+            && shoulder <= 1e-6
+            && desat <= 1e-6
+        {
+            Some(IdentityClip::Source)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        if self.is_identity(params, ctx.frame_time).is_some() {
+            return output.copy_from(src);
+        }
+
+        let exposure = params.get_double("exposure", 0.0, -4.0, 4.0) as f32;
+        let contrast = params.get_double("contrast", 1.0, 0.4, 2.2) as f32;
+        let shadows = params.get_double("shadows", 0.0, -1.0, 1.0) as f32;
+        let highlights = params.get_double("highlights", 0.0, -1.0, 1.0) as f32;
+        let toe = params.get_double("toe_strength", 0.25, 0.0, 1.0) as f32;
+        let shoulder = params.get_double("shoulder_strength", 0.55, 0.0, 1.0) as f32;
+        let white_point = params.get_double("white_point", 4.0, 1.0, 16.0) as f32;
+        let highlight_desat = params.get_double("highlight_desat", 0.35, 0.0, 1.0) as f32;
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0) as f32;
+
+        let exp_gain = 2.0_f32.powf(exposure);
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            for (s, o) in s_row.iter().zip(out_row.iter_mut()) {
+                let clean = s.sanitized();
+                if clean.a <= 1e-6 {
+                    *o = Rgba32F::TRANSPARENT;
+                    continue;
+                }
+
+                let mut r = clean.r.max(0.0) * exp_gain;
+                let mut g = clean.g.max(0.0) * exp_gain;
+                let mut b = clean.b.max(0.0) * exp_gain;
+
+                if shadows.abs() > 1e-5 || highlights.abs() > 1e-5 {
+                    let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).max(0.0);
+                    let sh_mask = (1.0 - safe_div_f32(luma, luma + FILMIC_PIVOT, 0.0)).powi(2);
+                    let hi_mask = safe_div_f32(luma, luma + 0.55, 0.0).powi(2);
+                    let zone_gain =
+                        2.0_f32.powf(shadows * 1.4 * sh_mask + highlights * 1.2 * hi_mask);
+                    r *= zone_gain;
+                    g *= zone_gain;
+                    b *= zone_gain;
+                }
+
+                let mut fr = eval_filmic_channel(r, contrast, toe, shoulder, white_point);
+                let mut fg = eval_filmic_channel(g, contrast, toe, shoulder, white_point);
+                let mut fb = eval_filmic_channel(b, contrast, toe, shoulder, white_point);
+
+                if highlight_desat > 1e-5 {
+                    let y_out = (0.2126 * fr + 0.7152 * fg + 0.0722 * fb).max(0.0);
+                    let desat_t = safe_clamp_f32((y_out - 0.55) / 0.55, 0.0, 1.0);
+                    let dw = desat_t * desat_t * highlight_desat;
+                    fr += (y_out - fr) * dw;
+                    fg += (y_out - fg) * dw;
+                    fb += (y_out - fb) * dw;
+                }
+
+                let mapped = Rgba32F::new(fr, fg, fb, clean.a);
+                *o = if mix >= 1.0 - 1e-6 {
+                    mapped
+                } else {
+                    clean.lerp(mapped, mix)
+                };
+            }
+        })
+    }
+}
+
 /// Instantiates every plugin in the Dulcia Nitentia suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
@@ -1635,6 +1876,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(FocalTiltEffect),
         Box::new(HueIsolateEffect),
         Box::new(BilateralSmoothEffect),
+        Box::new(FilmicCurveEffect),
     ]
 }
 
@@ -1694,6 +1936,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(BilateralSmoothEffect)
+    ),
+    (
+        DULCIA_FILMIC_CURVE,
+        c"br.com.bulldog.complements.dulcia_nitentia.filmic_curve",
+        1,
+        0,
+        || Box::new(FilmicCurveEffect)
     ),
 );
 
@@ -2302,5 +2551,85 @@ mod tests {
                 assert!(w[1].0 > w[0].0, "non-monotone offsets for radius {r}");
             }
         }
+    }
+
+    #[test]
+    fn filmic_curve_compresses_hdr_recovers_zones_desaturates_peaks_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = FilmicCurveEffect;
+        let mut id_p = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_p, 0.0), None);
+        id_p.insert("mix", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&id_p, 0.0), Some(IdentityClip::Source));
+
+        // Neutral curve parameters with mix = 1.0 also report Identity.
+        let mut neutral_p = ParamSet::defaults_from(&effect.descriptor().params);
+        neutral_p.insert("toe_strength", ParamValue::Double(0.0));
+        neutral_p.insert("shoulder_strength", ParamValue::Double(0.0));
+        neutral_p.insert("highlight_desat", ParamValue::Double(0.0));
+        assert_eq!(
+            effect.is_identity(&neutral_p, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(4, 1).unwrap();
+        // [0] dark shadow, [1] middle grey, [2] bright saturated HDR highlight, [3] transparent
+        src.set_pixel(0, 0, Rgba32F::new(0.04, 0.04, 0.04, 1.0));
+        src.set_pixel(1, 0, Rgba32F::new(0.18, 0.18, 0.18, 1.0));
+        src.set_pixel(2, 0, Rgba32F::new(6.0, 1.2, 0.4, 1.0));
+        src.set_pixel(3, 0, Rgba32F::new(5.0, 5.0, 5.0, 0.0));
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 4, 1),
+            rod: RectD::new(0.0, 0.0, 4.0, 1.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+
+        // Full shoulder compresses HDR 6.0 cleanly into SDR range while preserving monotone order.
+        let mut hdr_p = ParamSet::defaults_from(&effect.descriptor().params);
+        hdr_p.insert("shoulder_strength", ParamValue::Double(1.0));
+        hdr_p.insert("white_point", ParamValue::Double(4.0));
+        hdr_p.insert("highlight_desat", ParamValue::Double(0.6));
+        effect
+            .render(&inputs, &mut out, &hdr_p, &ctx, &mut pool)
+            .unwrap();
+
+        let sh = out.get_pixel(0, 0).unwrap();
+        let mid = out.get_pixel(1, 0).unwrap();
+        let hi = out.get_pixel(2, 0).unwrap();
+        assert!(
+            sh.r < mid.r && mid.r < hi.r,
+            "non-monotone: {sh:?} {mid:?} {hi:?}"
+        );
+        assert!(
+            hi.r < 1.3 && hi.b > 0.2,
+            "HDR shoulder + highlight desat: {hi:?}"
+        );
+        assert_eq!(out.get_pixel(3, 0).unwrap(), Rgba32F::TRANSPARENT);
+
+        // Positive shadow recovery lifts pixel 0 noticeably more than high luminance.
+        let mut lift_p = neutral_p.clone();
+        lift_p.insert("shadows", ParamValue::Double(0.8));
+        let mut lifted = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut lifted, &lift_p, &ctx, &mut pool)
+            .unwrap();
+        assert!(
+            lifted.get_pixel(0, 0).unwrap().r > 0.06,
+            "shadow recovery must lift dark tones"
+        );
     }
 }

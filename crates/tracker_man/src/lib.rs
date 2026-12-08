@@ -11,7 +11,9 @@
 )]
 
 pub mod clean_plate_fill;
+pub mod planar_tracker;
 pub use clean_plate_fill::{CLEAN_PLATE_FILL_ID, CleanPlateFillEffect};
+pub use planar_tracker::{PLANAR_TRACKER_ID, PlanarTrackerEffect, estimate_planar_homography};
 
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
@@ -345,6 +347,20 @@ pub struct Homography {
 }
 
 impl Homography {
+    /// Identity 3x3 projective transform.
+    #[must_use]
+    pub const fn identity() -> Self {
+        Self {
+            m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        }
+    }
+
+    /// Constructs a homography directly from a 3x3 row-major matrix.
+    #[must_use]
+    pub const fn from_matrix(m: [[f64; 3]; 3]) -> Self {
+        Self { m }
+    }
+
     /// Solves the projective homography mapping the unit square `[0, 1]^2` onto the
     /// quadrilateral `(bottom_left, bottom_right, top_right, top_left)`.
     #[must_use]
@@ -873,6 +889,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(CornerInsertEffect),
         Box::new(MeshWarpEffect),
         Box::new(CleanPlateFillEffect),
+        Box::new(PlanarTrackerEffect::default()),
     ]
 }
 
@@ -911,6 +928,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(CleanPlateFillEffect)
+    ),
+    (
+        TRACKER_MAN_PLANAR_TRACKER,
+        c"br.com.bulldog.complements.tracker_man.planar_tracker",
+        1,
+        0,
+        || Box::new(PlanarTrackerEffect::default())
     ),
 );
 

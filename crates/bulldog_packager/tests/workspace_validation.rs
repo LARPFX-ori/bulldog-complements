@@ -122,7 +122,7 @@ fn all_exported_ofx_plugins() -> Vec<(*const OfxPlugin, EffectContext)> {
 #[test]
 fn all_nine_suites_pass_global_descriptor_validation() {
     let plugins = all_plugins();
-    assert_eq!(plugins.len(), 66);
+    assert_eq!(plugins.len(), 67);
     let descriptors: Vec<_> = plugins.iter().map(|p| p.descriptor()).collect();
     if let Err(errs) = validate_suite(&descriptors) {
         panic!("suite validation failed: {errs:?}");
@@ -330,7 +330,24 @@ fn every_exported_ofx_plugin_completes_full_c_abi_lifecycle() {
     let h = 16u32;
     let byte_len = (w * h * 4) as usize;
 
-    for (plugin_ptr, context) in all_exported_ofx_plugins() {
+    let plugins = all_plugins();
+    let exported = all_exported_ofx_plugins();
+    assert_eq!(plugins.len(), exported.len());
+
+    for (plugin, (plugin_ptr, context)) in plugins.iter().zip(exported) {
+        let desc = plugin.descriptor();
+        let defaults = ParamSet::defaults_from(&desc.params);
+        let extra_temporal = if plugin.uses_temporal_access()
+            && context != EffectContext::Transition
+            && context != EffectContext::Generator
+        {
+            plugin
+                .frames_needed(&defaults, 12.0)
+                .len()
+                .min(bulldog_core::MAX_TEMPORAL_FRAMES)
+        } else {
+            0
+        };
         let mut clips = BTreeMap::new();
         if context == EffectContext::Transition {
             clips.insert(
@@ -409,7 +426,7 @@ fn every_exported_ofx_plugin_completes_full_c_abi_lifecycle() {
         let expected_released = if context == EffectContext::Transition {
             3
         } else {
-            2
+            2 + extra_temporal
         };
         assert_eq!(report.released_images, expected_released);
     }

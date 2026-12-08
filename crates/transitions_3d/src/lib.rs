@@ -15,7 +15,8 @@ use core::f32::consts::{FRAC_PI_2, PI};
 
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, safe_clamp_f32,
+    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
+    render_rows_parallel, safe_clamp_f32, safe_div_f32,
 };
 
 pub mod scene;
@@ -663,6 +664,288 @@ impl EffectPlugin for SlatTurnTransition {
     }
 }
 
+/// OpenFX identifier for the 3D Transitions Page Lift transition.
+pub const PAGE_LIFT_ID: &str = "br.com.bulldog.complements.transitions_3d.page_lift";
+
+const DEFAULT_PAGE_BACK_COLOR: [f64; 4] = [0.88, 0.86, 0.82, 1.0];
+
+/// Analytical 3D cylindrical page curl transition with front/back roll shading,
+/// tinted paper back, and cast shadow onto the revealed incoming clip.
+#[derive(Debug, Default)]
+pub struct PageLiftTransition;
+
+impl PageLiftTransition {
+    #[inline]
+    fn inside_frame(x: f32, y: f32, aspect: f32) -> bool {
+        (0.0..=aspect).contains(&x) && (0.0..=1.0).contains(&y)
+    }
+
+    #[inline]
+    fn sample_clamped(frame: &LinearFrame, x: f32, y: f32, aspect: f32) -> Rgba32F {
+        let u = safe_clamp_f32(safe_div_f32(x, aspect, 0.5), 0.0, 1.0);
+        let v = safe_clamp_f32(y, 0.0, 1.0);
+        frame.sample_bilinear(u, v, true)
+    }
+
+    #[inline]
+    fn apply_back_surface(
+        src: Rgba32F,
+        back_rgb: [f32; 3],
+        back_opacity: f32,
+        shade: f32,
+    ) -> Rgba32F {
+        let mix = safe_clamp_f32(back_opacity, 0.0, 1.0);
+        let r = (src.r * (1.0 - mix) + back_rgb[0] * mix) * shade;
+        let g = (src.g * (1.0 - mix) + back_rgb[1] * mix) * shade;
+        let b = (src.b * (1.0 - mix) + back_rgb[2] * mix) * shade;
+        Rgba32F::new(r, g, b, src.a)
+    }
+}
+
+impl EffectPlugin for PageLiftTransition {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: PAGE_LIFT_ID.to_owned(),
+            label: "Bulldog Page Lift".to_owned(),
+            grouping: "Bulldog 3D Transitions".to_owned(),
+            description: "Analytical 3D cylindrical page curl transition with front/back shading, paper backing tint, and cast shadow onto the incoming clip.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Transition,
+            params: vec![
+                ParamDescriptor::double(
+                    "Transition",
+                    "Transition",
+                    "Normalized transition progress from SourceFrom (0.0) to SourceTo (1.0)",
+                    0.0,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "angle_deg",
+                    "Curl Angle",
+                    "Direction of page lift in degrees (0 = right-to-left, 25 = bottom-right corner)",
+                    22.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::double(
+                    "curl_radius",
+                    "Curl Radius",
+                    "Normalized cylinder radius relative to frame height",
+                    0.16,
+                    0.04,
+                    0.45,
+                ),
+                ParamDescriptor::double(
+                    "back_opacity",
+                    "Back Opacity",
+                    "Opacity of paper tint over the translucent reverse side of the outgoing page",
+                    0.45,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::rgba(
+                    "back_color",
+                    "Back Color",
+                    "Linear color tint applied to the curled reverse side of the page",
+                    DEFAULT_PAGE_BACK_COLOR,
+                ),
+                ParamDescriptor::double(
+                    "lighting",
+                    "Curl Shading",
+                    "Cylindrical diffuse shading and specular highlight strength along the roll",
+                    0.55,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "shadow_strength",
+                    "Shadow Strength",
+                    "Soft shadow cast by the lifted page onto the revealed incoming clip",
+                    0.65,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let progress = params.get_double("Transition", 0.0, 0.0, 1.0);
+        if progress <= 1e-6 {
+            Some(IdentityClip::SourceFrom)
+        } else if progress >= 1.0 - 1e-6 {
+            Some(IdentityClip::SourceTo)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(from_img) = inputs.source_from else {
+            return Err(CoreError::MissingInputClip("SourceFrom"));
+        };
+        let Some(to_img) = inputs.source_to else {
+            return Err(CoreError::MissingInputClip("SourceTo"));
+        };
+
+        let progress = params.get_double("Transition", 0.0, 0.0, 1.0) as f32;
+        if progress <= 1e-6 {
+            return output.copy_from(from_img);
+        }
+        if progress >= 1.0 - 1e-6 {
+            return output.copy_from(to_img);
+        }
+
+        let angle_rad = (params.get_double("angle_deg", 22.0, -180.0, 180.0) as f32).to_radians();
+        let radius = params.get_double("curl_radius", 0.16, 0.04, 0.45) as f32;
+        let back_opacity = params.get_double("back_opacity", 0.45, 0.0, 1.0) as f32;
+        let [br, bg, bb, _] = params.get_rgba("back_color", DEFAULT_PAGE_BACK_COLOR);
+        let back_rgb = [br, bg, bb];
+        let lighting = params.get_double("lighting", 0.55, 0.0, 1.0) as f32;
+        let shadow_strength = params.get_double("shadow_strength", 0.65, 0.0, 1.0) as f32;
+
+        let width = from_img.width();
+        let height = from_img.height();
+        output.resize_clear(width, height)?;
+
+        let aspect = safe_div_f32(width as f32, height as f32, 1.0);
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+
+        // Travel direction `n`: at angle 0 deg, lifts right edge (x = aspect) toward left (x = 0).
+        let nx = -angle_rad.cos();
+        let ny = angle_rad.sin();
+
+        let corners = [0.0_f32, aspect * nx, ny, aspect * nx + ny];
+        let mut s_min = f32::INFINITY;
+        let mut s_max = f32::NEG_INFINITY;
+        for &s_val in &corners {
+            s_min = s_min.min(s_val);
+            s_max = s_max.max(s_val);
+        }
+
+        let eased = smoothstep_cubic(progress);
+        let c_start = s_min;
+        let c_end = s_max + (PI + 1.0) * radius;
+        let curl_pos = c_start + (c_end - c_start) * eased;
+
+        // Smoothly taper shadow near exact endpoints so t -> 0 and t -> 1 stay seamless.
+        let endpoint_fade =
+            safe_clamp_f32((progress * 12.0).min((1.0 - progress) * 12.0), 0.0, 1.0);
+        let eff_shadow = shadow_strength * endpoint_fade;
+        let inv_r = safe_div_f32(1.0, radius, 1.0);
+        let shadow_tail = radius * 1.45;
+        let inv_shadow_tail = safe_div_f32(1.0, shadow_tail, 1.0);
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let py = (y as f32 + 0.5) * inv_h;
+            for (x, out_px) in out_row.iter_mut().enumerate() {
+                let px = (x as f32 + 0.5) * inv_w * aspect;
+                let s = px * nx + py * ny;
+                let dist = curl_pos - s; // > 0 means behind the tangent line (lifted/revealed side)
+
+                // Base plane at z = 0: SourceTo on the revealed side (s < curl_pos),
+                // or flat SourceFrom on the unpeeled side (s >= curl_pos).
+                let mut accum = if dist > 0.0 {
+                    let mut to_px = Self::sample_clamped(to_img, px, py, aspect);
+                    if eff_shadow > 1e-5 {
+                        // Cylinder sits over dist in [0, radius] and casts a soft penumbra tail.
+                        let shadow_d = (dist - radius * 0.25).max(0.0);
+                        let falloff =
+                            (1.0 - safe_clamp_f32(shadow_d * inv_shadow_tail, 0.0, 1.0)).powi(2);
+                        let dim = 1.0 - eff_shadow * 0.72 * falloff;
+                        to_px = Rgba32F::new(to_px.r * dim, to_px.g * dim, to_px.b * dim, to_px.a);
+                    }
+                    to_px
+                } else {
+                    let mut from_px = Self::sample_clamped(from_img, px, py, aspect);
+                    // Subtle crease occlusion immediately ahead of the curl tangent line.
+                    if eff_shadow > 1e-5 {
+                        let ahead = -dist;
+                        if ahead < radius * 0.7 {
+                            let crease = 1.0 - safe_clamp_f32(ahead / (radius * 0.7), 0.0, 1.0);
+                            let dim = 1.0 - eff_shadow * 0.28 * crease * crease;
+                            from_px = Rgba32F::new(
+                                from_px.r * dim,
+                                from_px.g * dim,
+                                from_px.b * dim,
+                                from_px.a,
+                            );
+                        }
+                    }
+                    from_px
+                };
+
+                // Cylinder roll region: s in [curl_pos - radius, curl_pos] (dist in [0, radius]).
+                if dist >= 0.0 && dist <= radius {
+                    let sin_phi = safe_clamp_f32(dist * inv_r, 0.0, 1.0);
+                    let phi_front = sin_phi.asin();
+
+                    // Lower half of cylinder (front of outgoing page, z in [0, R]).
+                    let s0_front = curl_pos - radius * phi_front;
+                    let delta_f = s0_front - s;
+                    let fx = px + delta_f * nx;
+                    let fy = py + delta_f * ny;
+                    if Self::inside_frame(fx, fy, aspect) {
+                        let sample = Self::sample_clamped(from_img, fx, fy, aspect);
+                        let cos_f = phi_front.cos();
+                        let shade = (1.0 - lighting) + lighting * (0.42 + 0.58 * cos_f);
+                        let shaded = Rgba32F::new(
+                            sample.r * shade,
+                            sample.g * shade,
+                            sample.b * shade,
+                            sample.a,
+                        );
+                        accum = shaded.over(accum);
+                    }
+
+                    // Upper half of cylinder (backside of curled page, z in [R, 2R], in front!).
+                    let phi_back = PI - phi_front;
+                    let s0_back = curl_pos - radius * phi_back;
+                    let delta_b = s0_back - s;
+                    let bx = px + delta_b * nx;
+                    let by = py + delta_b * ny;
+                    if Self::inside_frame(bx, by, aspect) {
+                        let sample = Self::sample_clamped(from_img, bx, by, aspect);
+                        // Outward surface normal on the upper roll faces +Z as phi -> pi.
+                        let nz = (-phi_back.cos()).max(0.0);
+                        let highlight =
+                            ((phi_back - 0.72 * PI).cos().max(0.0)).powi(6) * 0.28 * lighting;
+                        let shade = (1.0 - lighting) + lighting * (0.48 + 0.52 * nz) + highlight;
+                        let back_px =
+                            Self::apply_back_surface(sample, back_rgb, back_opacity, shade);
+                        accum = back_px.over(accum);
+                    }
+                } else if dist < 0.0 {
+                    // Rolled-over flat backside sheet at z = 2R extending into s > curl_pos.
+                    let s0_sheet = 2.0 * curl_pos - PI * radius - s;
+                    let delta_s = s0_sheet - s;
+                    let bx = px + delta_s * nx;
+                    let by = py + delta_s * ny;
+                    if Self::inside_frame(bx, by, aspect) {
+                        let sample = Self::sample_clamped(from_img, bx, by, aspect);
+                        let shade = (1.0 - lighting) + lighting * 0.92;
+                        let back_px =
+                            Self::apply_back_surface(sample, back_rgb, back_opacity, shade);
+                        accum = back_px.over(accum);
+                    }
+                }
+
+                *out_px = accum;
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the 3D Transitions suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -680,6 +963,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(PanelFlipTransition),
         Box::new(TileCascadeTransition),
         Box::new(SlatTurnTransition),
+        Box::new(PageLiftTransition),
     ]
 }
 
@@ -711,6 +995,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(SlatTurnTransition)
+    ),
+    (
+        TRANSITIONS_3D_PAGE_LIFT,
+        c"br.com.bulldog.complements.transitions_3d.page_lift",
+        1,
+        0,
+        || Box::new(PageLiftTransition)
     ),
 );
 
@@ -1011,5 +1302,96 @@ mod tests {
             .unwrap();
         assert!(out.get_pixel(w / 2, 1).unwrap().b > out.get_pixel(w / 2, 1).unwrap().r);
         assert!(out.get_pixel(w / 2, h - 2).unwrap().r > out.get_pixel(w / 2, h - 2).unwrap().b);
+    }
+
+    #[test]
+    fn page_lift_curls_right_to_left_casts_shadow_and_respects_endpoints() {
+        use bulldog_core::{BackendKind, NeverAbort, RectD, RectI, Rgba32F};
+
+        let effect = PageLiftTransition;
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(
+            effect.is_identity(&params, 0.0),
+            Some(IdentityClip::SourceFrom)
+        );
+        params.insert("Transition", ParamValue::Double(1.0));
+        assert_eq!(
+            effect.is_identity(&params, 0.0),
+            Some(IdentityClip::SourceTo)
+        );
+
+        let (w, h) = (48u32, 32u32);
+        let mut pool = BufferPool::new();
+        let mut from = pool.acquire(w, h).unwrap();
+        let mut to = pool.acquire(w, h).unwrap();
+        from.pixels_mut().fill(Rgba32F::new(0.95, 0.1, 0.1, 1.0));
+        to.pixels_mut().fill(Rgba32F::new(0.1, 0.2, 0.95, 1.0));
+
+        // Pure horizontal curl (angle_deg = 0): right side reveals blue `To`,
+        // left side still shows red `From`, and curled backside renders tinted roll in between.
+        params.insert("Transition", ParamValue::Double(0.45));
+        params.insert("angle_deg", ParamValue::Double(0.0));
+        params.insert("curl_radius", ParamValue::Double(0.14));
+        params.insert("back_opacity", ParamValue::Double(0.8));
+        params.insert("back_color", ParamValue::Rgba([0.9, 0.9, 0.2, 1.0]));
+        params.insert("shadow_strength", ParamValue::Double(0.8));
+
+        let ctx = RenderContext {
+            frame_time: 12.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, w as i32, h as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(w), f64::from(h)),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: None,
+            source_from: Some(&from),
+            source_to: Some(&to),
+        };
+
+        let mut out_shadow = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out_shadow, &params, &ctx, &mut pool)
+            .unwrap();
+
+        let left = out_shadow.get_pixel(2, h / 2).unwrap();
+        let right = out_shadow.get_pixel(w - 3, h / 2).unwrap();
+        assert!(
+            left.r > left.b,
+            "left side should still show outgoing red: {left:?}"
+        );
+        assert!(
+            right.b > right.r,
+            "right side should reveal incoming blue: {right:?}"
+        );
+
+        // Backside paper tint (high green channel = 0.9 vs 0.1/0.2 in From/To) must appear on roll.
+        assert!(
+            out_shadow.pixels().iter().any(|p| p.g > 0.45),
+            "expected tinted page backside on curled roll"
+        );
+
+        // Comparing with shadow_strength = 0 confirms cast shadow darkens the revealed `To` region.
+        let mut no_shadow_params = params.clone();
+        no_shadow_params.insert("shadow_strength", ParamValue::Double(0.0));
+        let mut out_no_shadow = pool.acquire(1, 1).unwrap();
+        effect
+            .render(
+                &inputs,
+                &mut out_no_shadow,
+                &no_shadow_params,
+                &ctx,
+                &mut pool,
+            )
+            .unwrap();
+
+        let sum_blue = |f: &LinearFrame| -> f32 { f.pixels().iter().map(|p| p.b).sum() };
+        assert!(
+            sum_blue(&out_shadow) < sum_blue(&out_no_shadow) - 0.1,
+            "cast shadow should darken revealed incoming clip"
+        );
     }
 }

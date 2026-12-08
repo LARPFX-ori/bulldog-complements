@@ -10,6 +10,9 @@
     clippy::unreachable
 )]
 
+pub mod clean_plate_fill;
+pub use clean_plate_fill::{CLEAN_PLATE_FILL_ID, CleanPlateFillEffect};
+
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
     LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
@@ -408,6 +411,23 @@ impl Homography {
                 [c20 * inv_det, c21 * inv_det, c22 * inv_det],
             ],
         })
+    }
+
+    /// Composes two homographies (`self` applied after `rhs`, i.e., `self * rhs`).
+    #[must_use]
+    pub fn compose(&self, rhs: &Self) -> Self {
+        let mut out = [[0.0_f64; 3]; 3];
+        for (row, a_row) in out.iter_mut().zip(self.m.iter()) {
+            for (c, cell) in row.iter_mut().enumerate() {
+                let mut sum = 0.0;
+                for (k, &a_val) in a_row.iter().enumerate() {
+                    let b_val = rhs.m.get(k).and_then(|r| r.get(c)).copied().unwrap_or(0.0);
+                    sum += a_val * b_val;
+                }
+                *cell = sum;
+            }
+        }
+        Self { m: out }
     }
 
     /// Evaluates the projective map at `(u, v)`, returning `None` behind the vanishing line.
@@ -852,6 +872,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(LensUndistortEffect),
         Box::new(CornerInsertEffect),
         Box::new(MeshWarpEffect),
+        Box::new(CleanPlateFillEffect),
     ]
 }
 
@@ -883,6 +904,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(MeshWarpEffect)
+    ),
+    (
+        TRACKER_MAN_CLEAN_PLATE_FILL,
+        c"br.com.bulldog.complements.tracker_man.clean_plate_fill",
+        1,
+        0,
+        || Box::new(CleanPlateFillEffect)
     ),
 );
 

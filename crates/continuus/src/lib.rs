@@ -10,6 +10,9 @@
     clippy::unreachable
 )]
 
+pub mod light_wrap;
+pub use light_wrap::{LIGHT_WRAP_ID, LightWrapEffect};
+
 use core::f32::consts::{PI, TAU};
 
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
@@ -1444,6 +1447,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(DebandDitherEffect),
         Box::new(ReliefEmbossEffect),
         Box::new(BlurDissolveTransition),
+        Box::new(LightWrapEffect),
     ]
 }
 
@@ -1504,6 +1508,13 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(BlurDissolveTransition)
     ),
+    (
+        CONTINUUS_LIGHT_WRAP,
+        c"br.com.bulldog.complements.continuus.light_wrap",
+        1,
+        0,
+        || Box::new(LightWrapEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -1520,7 +1531,7 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 8);
+        assert_eq!(ofx_plugin_count(), 9);
         assert!(!ofx_plugin(0).is_null());
         assert!(ofx_plugin(-1).is_null());
         assert!(!ofx_plugin(1).is_null());
@@ -1530,7 +1541,8 @@ mod tests {
         assert!(!ofx_plugin(5).is_null());
         assert!(!ofx_plugin(6).is_null());
         assert!(!ofx_plugin(7).is_null());
-        assert!(ofx_plugin(8).is_null());
+        assert!(!ofx_plugin(8).is_null());
+        assert!(ofx_plugin(9).is_null());
     }
 
     #[test]

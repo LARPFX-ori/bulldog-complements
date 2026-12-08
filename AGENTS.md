@@ -46,6 +46,8 @@ Dependências (`Cargo.toml`) e assets devem usar identificadores SPDX desta list
 - `BSD-2-Clause`
 - `BSD-3-Clause`
 - `ISC`
+- `Zlib`
+- `Unicode-3.0`
 - `OFL-1.1`
 - `Ubuntu-font-1.0`
 - `Bitstream-Vera`

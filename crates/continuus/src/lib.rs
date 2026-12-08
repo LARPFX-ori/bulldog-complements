@@ -120,10 +120,22 @@ impl EffectPlugin for SoftBlurEffect {
             return output.copy_from(src);
         }
 
-        let mut scratch = pool.acquire(src.width(), src.height())?;
-        let res = gaussian_approx_blur(src, output, &mut scratch, radius_px, ctx.abort);
-        pool.release(scratch);
-        res?;
+        #[cfg(feature = "gpu")]
+        bulldog_gpu::gaussian_approx_blur_gpu_or_cpu(
+            src,
+            output,
+            radius_px,
+            ctx.backend,
+            ctx.abort,
+            pool,
+        )?;
+        #[cfg(not(feature = "gpu"))]
+        {
+            let mut scratch = pool.acquire(src.width(), src.height())?;
+            let res = gaussian_approx_blur(src, output, &mut scratch, radius_px, ctx.abort);
+            pool.release(scratch);
+            res?;
+        }
 
         if mix < 1.0 - 1e-6 {
             let width = output.width() as usize;

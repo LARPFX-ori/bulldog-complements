@@ -1,0 +1,16 @@
+[package]
+name = "bulldog_gpu"
+description = "Optional wgpu/WGSL GPU compute acceleration with mandatory CPU fallback for Bulldog Complements"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+bulldog_core = { workspace = true }
+pollster = { workspace = true }
+wgpu = { workspace = true }
+
+[lints]
+workspace = true

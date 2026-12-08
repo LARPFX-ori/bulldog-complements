@@ -1556,6 +1556,190 @@ impl EffectPlugin for FractalFieldEffect {
     }
 }
 
+/// OpenFX identifier for the Universum Signal Cut glitch transition.
+pub const SIGNAL_CUT_ID: &str = "br.com.bulldog.complements.universum.signal_cut";
+
+#[inline]
+fn sample_chroma_split(img: &LinearFrame, u: f32, v: f32, chroma_du: f32) -> Rgba32F {
+    let center = sample_mirrored(img, u, v);
+    if chroma_du.abs() <= 1e-6 {
+        return center;
+    }
+    let left = sample_mirrored(img, u - chroma_du, v);
+    let right = sample_mirrored(img, u + chroma_du, v);
+    Rgba32F::new(right.r, center.g, left.b, center.a)
+}
+
+/// Deterministic analog/digital signal-tear transition with horizontal slice displacement,
+/// chromatic RGB channel split, and scanline static surge.
+#[derive(Debug, Default)]
+pub struct SignalCutTransition;
+
+impl EffectPlugin for SignalCutTransition {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: SIGNAL_CUT_ID.to_owned(),
+            label: "Bulldog Signal Cut".to_owned(),
+            grouping: "Bulldog Universum".to_owned(),
+            description: "Deterministic signal-tear transition with horizontal band displacement, RGB chromatic split, and analog static surge.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Transition,
+            params: vec![
+                ParamDescriptor::double(
+                    "Transition",
+                    "Transition",
+                    "Normalized transition progress (0.0 = SourceFrom, 1.0 = SourceTo)",
+                    0.0,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::int(
+                    "slices",
+                    "Horizontal Bands",
+                    "Number of horizontal glitch bands across frame height",
+                    18,
+                    4,
+                    64,
+                ),
+                ParamDescriptor::double(
+                    "displacement",
+                    "Tear Offset",
+                    "Peak horizontal band displacement normalized to frame width",
+                    0.16,
+                    0.0,
+                    0.5,
+                ),
+                ParamDescriptor::double(
+                    "chroma_split",
+                    "Chroma Split",
+                    "Peak horizontal RGB channel separation normalized to frame width",
+                    0.035,
+                    0.0,
+                    0.15,
+                ),
+                ParamDescriptor::double(
+                    "static_burst",
+                    "Static Burst",
+                    "Peak analog snow and scanline interference at midpoint",
+                    0.25,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::int(
+                    "seed",
+                    "Seed",
+                    "Deterministic glitch sequence seed",
+                    7,
+                    0,
+                    10_000,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let p = params.get_double("Transition", 0.0, 0.0, 1.0);
+        if p <= 1e-6 {
+            Some(IdentityClip::SourceFrom)
+        } else if p >= 1.0 - 1e-6 {
+            Some(IdentityClip::SourceTo)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(from_img) = inputs.source_from else {
+            return Err(CoreError::MissingInputClip("SourceFrom"));
+        };
+        let Some(to_img) = inputs.source_to else {
+            return Err(CoreError::MissingInputClip("SourceTo"));
+        };
+
+        let progress = params.get_double("Transition", 0.0, 0.0, 1.0) as f32;
+        if progress <= 1e-6 {
+            return output.copy_from(from_img);
+        }
+        if progress >= 1.0 - 1e-6 {
+            return output.copy_from(to_img);
+        }
+
+        let slices = params.get_int("slices", 18, 4, 64);
+        let displacement = params.get_double("displacement", 0.16, 0.0, 0.5) as f32;
+        let chroma_split = params.get_double("chroma_split", 0.035, 0.0, 0.15) as f32;
+        let static_burst = params.get_double("static_burst", 0.25, 0.0, 1.0) as f32;
+        let seed = params.get_int("seed", 7, 0, 10_000) as u64;
+
+        let width = from_img.width().max(to_img.width());
+        let height = from_img.height().max(to_img.height());
+        output.resize_clear(width, height)?;
+
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+        let slices_f = slices as f32;
+        let peak = (4.0 * progress * (1.0 - progress)).powf(1.25);
+        let step_bucket = (progress * 16.0).floor() as u64;
+        let step_key = step_bucket.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ frame_time_to_key(ctx.frame_time)
+            ^ seed.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            let band = ((v * slices_f).floor() as i32).clamp(0, slices.saturating_sub(1)) as u64;
+            let h_band = hash_u64(band.wrapping_mul(0x94D0_49BB_1331_11EB) ^ step_key);
+            let jitter = ((h_band & 0xFFFF) as f32 / 32_767.5) - 1.0;
+            let tear_prob = ((h_band >> 32) & 0xFF) as f32 / 255.0;
+            let tear_weight = if tear_prob > 0.62 { 1.0 } else { 0.25 };
+            let du = jitter * displacement * peak * tear_weight;
+            let chroma_du = chroma_split * peak * (0.4 + 0.6 * tear_weight);
+            let band_cut = 0.20 + 0.60 * (((h_band >> 16) & 0xFFFF) as f32 / 65_535.0);
+            let scan_mod = 1.0 - 0.16 * peak * ((y % 2) as f32);
+
+            for (x, o) in out_row.iter_mut().enumerate() {
+                let u = (x as f32 + 0.5) * inv_w;
+                let sub_tile = ((u * 4.0).floor() as u64).min(3);
+                let h_tile = hash_u64(h_band ^ sub_tile.wrapping_mul(0x517C_C1B7));
+                let tile_jitter = (((h_tile & 0xFF) as f32 / 255.0) - 0.5) * 0.16;
+                let local_cut = safe_clamp_f32(band_cut + tile_jitter, 0.12, 0.88);
+                let raw_mix = safe_clamp_f32((progress - local_cut + 0.06) / 0.12, 0.0, 1.0);
+                let to_weight = raw_mix * raw_mix * (3.0 - 2.0 * raw_mix);
+
+                let su = u + du;
+                let px = if to_weight <= 1e-5 {
+                    sample_chroma_split(from_img, su, v, chroma_du)
+                } else if to_weight >= 1.0 - 1e-5 {
+                    sample_chroma_split(to_img, su, v, chroma_du)
+                } else {
+                    let a = sample_chroma_split(from_img, su, v, chroma_du).premultiply();
+                    let b = sample_chroma_split(to_img, su, v, chroma_du).premultiply();
+                    a.lerp(b, to_weight).unpremultiply()
+                };
+
+                if px.a <= 1e-6 {
+                    *o = Rgba32F::TRANSPARENT;
+                    continue;
+                }
+                let snow =
+                    hash_2d_signed(x as i32, y as i32, step_key, seed) * static_burst * peak * 0.42;
+                *o = Rgba32F::new(
+                    sanitize_f32(px.r * scan_mod + snow, 0.0).max(0.0),
+                    sanitize_f32(px.g * scan_mod + snow, 0.0).max(0.0),
+                    sanitize_f32(px.b * scan_mod + snow, 0.0).max(0.0),
+                    px.a,
+                );
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Universum suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -1576,6 +1760,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(InkContourEffect),
         Box::new(WhipShiftTransition),
         Box::new(FractalFieldEffect),
+        Box::new(SignalCutTransition),
     ]
 }
 
@@ -1628,6 +1813,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(FractalFieldEffect)
+    ),
+    (
+        UNIVERSUM_SIGNAL_CUT,
+        c"br.com.bulldog.complements.universum.signal_cut",
+        1,
+        0,
+        || Box::new(SignalCutTransition)
     ),
 );
 
@@ -2180,5 +2372,58 @@ mod tests {
                 "mode {mode} should produce spatial variation: min={min_b} max={max_b}"
             );
         }
+    }
+
+    #[test]
+    fn signal_cut_blends_both_clips_deterministically_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = SignalCutTransition;
+        let mut id_p = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(
+            effect.is_identity(&id_p, 0.0),
+            Some(IdentityClip::SourceFrom)
+        );
+        id_p.insert("Transition", ParamValue::Double(0.5));
+        assert_eq!(effect.is_identity(&id_p, 0.0), None);
+        id_p.insert("Transition", ParamValue::Double(1.0));
+        assert_eq!(effect.is_identity(&id_p, 0.0), Some(IdentityClip::SourceTo));
+
+        let (w, h) = (32u32, 32u32);
+        let mut pool = BufferPool::new();
+        let mut from = pool.acquire(w, h).unwrap();
+        let mut to = pool.acquire(w, h).unwrap();
+        from.pixels_mut().fill(Rgba32F::new(0.9, 0.1, 0.1, 1.0));
+        to.pixels_mut().fill(Rgba32F::new(0.1, 0.2, 0.9, 1.0));
+
+        let ctx = RenderContext {
+            frame_time: 12.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, w as i32, h as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(w), f64::from(h)),
+            color_space: ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: None,
+            source_from: Some(&from),
+            source_to: Some(&to),
+        };
+        let mut mid_a = pool.acquire(1, 1).unwrap();
+        let mut mid_b = pool.acquire(1, 1).unwrap();
+        let mut p = ParamSet::defaults_from(&effect.descriptor().params);
+        p.insert("Transition", ParamValue::Double(0.5));
+        effect
+            .render(&inputs, &mut mid_a, &p, &ctx, &mut pool)
+            .unwrap();
+        effect
+            .render(&inputs, &mut mid_b, &p, &ctx, &mut pool)
+            .unwrap();
+
+        assert_eq!(mid_a, mid_b);
+        assert!(mid_a.pixels().iter().any(|px| px.r > 0.55 && px.b < 0.45));
+        assert!(mid_a.pixels().iter().any(|px| px.b > 0.55 && px.r < 0.45));
     }
 }

@@ -667,6 +667,336 @@ impl EffectPlugin for FluidRefractEffect {
     }
 }
 
+/// OpenFX identifier for the Glass Brokers Prism Facets crystalline mosaic effect.
+pub const PRISM_FACETS_ID: &str = "br.com.bulldog.complements.glass_brokers.prism_facets";
+
+const PRISM_GEOMETRIES: [&str; 3] = ["Equilateral Triangles", "Hexagonal Crystal", "Diamond Cut"];
+
+#[derive(Clone, Copy)]
+struct FacetHit {
+    cell_x: i32,
+    cell_y: i32,
+    local_x: f32,
+    local_y: f32,
+    edge_dist: f32,
+}
+
+#[inline]
+fn eval_triangle_facet(x: f32, y: f32) -> FacetHit {
+    const H: f32 = 0.866_025_4; // sqrt(3) / 2
+    let row_f = (y / H).floor();
+    let row = row_f as i32;
+    let ly = y / H - row_f;
+    let x_shift = if row & 1 != 0 { x + 0.5 } else { x };
+    let col_f = x_shift.floor();
+    let col = col_f as i32;
+    let lx = x_shift - col_f;
+
+    let d_left = (2.0 * lx - ly) * 0.447_213_6;
+    let d_right = (2.0 * (1.0 - lx) - ly) * 0.447_213_6;
+    if d_left >= 0.0 && d_right >= 0.0 {
+        let edge_dist = (ly * H).min(d_left).min(d_right).max(0.0);
+        FacetHit {
+            cell_x: col.saturating_mul(2),
+            cell_y: row,
+            local_x: lx - 0.5,
+            local_y: ly - 0.333_333_3,
+            edge_dist,
+        }
+    } else if d_left < 0.0 {
+        let edge_dist = ((1.0 - ly) * H).min(-d_left).max(0.0);
+        FacetHit {
+            cell_x: col.saturating_mul(2).saturating_sub(1),
+            cell_y: row,
+            local_x: lx,
+            local_y: ly - 0.666_666_7,
+            edge_dist,
+        }
+    } else {
+        let edge_dist = ((1.0 - ly) * H).min(-d_right).max(0.0);
+        FacetHit {
+            cell_x: col.saturating_mul(2).saturating_add(1),
+            cell_y: row,
+            local_x: lx - 1.0,
+            local_y: ly - 0.666_666_7,
+            edge_dist,
+        }
+    }
+}
+
+#[inline]
+fn eval_hex_facet(x: f32, y: f32) -> FacetHit {
+    const SQRT3: f32 = 1.732_050_8;
+    const INV_3: f32 = 1.0 / 3.0;
+    // Pointy-top axial coordinates with unit hex radius.
+    let qf = (SQRT3 * INV_3 * x - INV_3 * y) * 1.5;
+    let rf = (2.0 * INV_3 * y) * 1.5;
+    let sf = -qf - rf;
+
+    let mut rq = qf.round();
+    let mut rr = rf.round();
+    let rs = sf.round();
+
+    let dq = (rq - qf).abs();
+    let dr = (rr - rf).abs();
+    let ds = (rs - sf).abs();
+    if dq > dr && dq > ds {
+        rq = -rr - rs;
+    } else if dr > ds {
+        rr = -rq - rs;
+    }
+
+    let cx = (SQRT3 * (rq + 0.5 * rr)) / 1.5;
+    let cy = (1.5 * rr) / 1.5;
+    let dx = x - cx;
+    let dy = y - cy;
+    let ax = dx.abs();
+    let ay = dy.abs();
+    // Exact pointy-top hexagon apothem distance.
+    let hex_r = (ax * 0.866_025_4 + ay * 0.5).max(ax);
+    let edge_dist = (0.577_350_26 - hex_r).max(0.0);
+
+    FacetHit {
+        cell_x: rq as i32,
+        cell_y: rr as i32,
+        local_x: dx,
+        local_y: dy,
+        edge_dist,
+    }
+}
+
+#[inline]
+fn eval_diamond_facet(x: f32, y: f32) -> FacetHit {
+    const S: f32 = core::f32::consts::FRAC_1_SQRT_2;
+    let rx = (x + y) * S;
+    let ry = (y - x) * S;
+    let cx_f = rx.floor();
+    let cy_f = ry.floor();
+    let fx = rx - cx_f;
+    let fy = ry - cy_f;
+    let edge_dist = fx.min(1.0 - fx).min(fy.min(1.0 - fy)).max(0.0);
+    FacetHit {
+        cell_x: cx_f as i32,
+        cell_y: cy_f as i32,
+        local_x: fx - 0.5,
+        local_y: fy - 0.5,
+        edge_dist,
+    }
+}
+
+/// Crystalline triangular, hexagonal, and diamond refractive glass mosaic with
+/// per-facet UV displacement, chromatic prism dispersion, and directional bevel lighting.
+#[derive(Debug, Default)]
+pub struct PrismFacetsEffect;
+
+impl EffectPlugin for PrismFacetsEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: PRISM_FACETS_ID.to_owned(),
+            label: "Bulldog Prism Facets".to_owned(),
+            grouping: "Bulldog Glass Brokers".to_owned(),
+            description: "Refractive triangular, hexagonal, and diamond crystal mosaic with per-facet UV offset, chromatic prism dispersion, and bevel shading.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::choice(
+                    "geometry",
+                    "Facet Geometry",
+                    "Crystalline tiling pattern (Equilateral Triangles, Hexagonal Crystal, or Diamond Cut)",
+                    0,
+                    &PRISM_GEOMETRIES,
+                ),
+                ParamDescriptor::double(
+                    "cell_size",
+                    "Facet Size",
+                    "Normalized facet size relative to frame height",
+                    0.075,
+                    0.015,
+                    0.35,
+                ),
+                ParamDescriptor::double(
+                    "refraction",
+                    "Refraction",
+                    "Normalized UV displacement strength per tilted crystal facet",
+                    0.04,
+                    0.0,
+                    0.25,
+                ),
+                ParamDescriptor::double(
+                    "dispersion",
+                    "Prism Dispersion",
+                    "Chromatic R/G/B separation along each facet refraction vector",
+                    0.35,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "bevel_lighting",
+                    "Bevel Lighting",
+                    "Directional facet shading and specular glints along crystal ridges",
+                    0.45,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "light_angle",
+                    "Light Angle",
+                    "Azimuth direction of the directional key light in degrees",
+                    45.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::int(
+                    "seed",
+                    "Seed",
+                    "Deterministic seed controlling crystal facet orientations",
+                    53,
+                    0,
+                    999_999,
+                ),
+                ParamDescriptor::double(
+                    "mix",
+                    "Mix",
+                    "Blend between original frame (0.0) and prismatic crystal mosaic (1.0)",
+                    1.0,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0);
+        let refraction = params.get_double("refraction", 0.04, 0.0, 0.25);
+        let lighting = params.get_double("bevel_lighting", 0.45, 0.0, 1.0);
+        if mix <= 1e-6 || (refraction <= 1e-6 && lighting <= 1e-6) {
+            Some(IdentityClip::Source)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        if self.is_identity(params, ctx.frame_time).is_some() {
+            return output.copy_from(src);
+        }
+
+        let geometry = params.get_choice("geometry", 0, PRISM_GEOMETRIES.len());
+        let cell_size = params.get_double("cell_size", 0.075, 0.015, 0.35) as f32;
+        let refraction = params.get_double("refraction", 0.04, 0.0, 0.25) as f32;
+        let dispersion = params.get_double("dispersion", 0.35, 0.0, 1.0) as f32;
+        let lighting = params.get_double("bevel_lighting", 0.45, 0.0, 1.0) as f32;
+        let light_rad = (params.get_double("light_angle", 45.0, -180.0, 180.0) as f32).to_radians();
+        let seed = params.get_int("seed", 53, 0, 999_999) as u64;
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0) as f32;
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let aspect = safe_div_f32(width as f32, height as f32, 1.0);
+        let inv_aspect = safe_div_f32(1.0, aspect, 1.0);
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+        let inv_cell = safe_div_f32(1.0, cell_size, 10.0);
+
+        // Normalized directional light vector (elevated 45 deg above the glass plane).
+        let lx = light_rad.cos() * 0.707_106_77;
+        let ly = light_rad.sin() * 0.707_106_77;
+        let lz = 0.707_106_77_f32;
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            let py = v * inv_cell;
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+
+            for (x, (orig, out_px)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let u = (x as f32 + 0.5) * inv_w;
+                let px = u * aspect * inv_cell;
+
+                let hit = match geometry {
+                    1 => eval_hex_facet(px, py),
+                    2 => eval_diamond_facet(px, py),
+                    _ => eval_triangle_facet(px, py),
+                };
+
+                // Deterministic per-facet crystal plane tilt combined with subtle pyramid bevel.
+                let tilt_x = (hash_2d(hit.cell_x, hit.cell_y, 0, seed) * 2.0 - 1.0) * 0.85
+                    + hit.local_x * 0.35;
+                let tilt_y = (hash_2d(hit.cell_x, hit.cell_y, 1, seed) * 2.0 - 1.0) * 0.85
+                    + hit.local_y * 0.35;
+
+                let du = tilt_x * refraction * inv_aspect;
+                let dv = tilt_y * refraction;
+
+                let (mut r, mut g, mut b, alpha) = if dispersion <= 1e-4 {
+                    let s = src.sample_bilinear(u + du, v + dv, true);
+                    (s.r, s.g, s.b, s.a)
+                } else {
+                    let sr = src.sample_bilinear(
+                        u + du * (1.0 + 0.55 * dispersion),
+                        v + dv * (1.0 + 0.55 * dispersion),
+                        true,
+                    );
+                    let sg = src.sample_bilinear(u + du, v + dv, true);
+                    let sb = src.sample_bilinear(
+                        u + du * (1.0 - 0.55 * dispersion),
+                        v + dv * (1.0 - 0.55 * dispersion),
+                        true,
+                    );
+                    (sr.r, sg.g, sb.b, sg.a)
+                };
+
+                if lighting > 1e-5 {
+                    let n_len = (tilt_x * tilt_x + tilt_y * tilt_y + 1.0).sqrt();
+                    let inv_n = safe_div_f32(1.0, n_len, 1.0);
+                    let ndotl = safe_clamp_f32((tilt_x * lx + tilt_y * ly + lz) * inv_n, 0.0, 1.0);
+                    let shade = (1.0 - lighting * 0.45) + lighting * 0.72 * ndotl;
+                    // Crisp specular edge glint along facet boundaries.
+                    let bevel_glint = (1.0 - safe_clamp_f32(hit.edge_dist / 0.055, 0.0, 1.0))
+                        .powi(2)
+                        * 0.24
+                        * lighting
+                        * (0.35 + 0.65 * ndotl);
+                    r = r * shade + bevel_glint;
+                    g = g * shade + bevel_glint;
+                    b = b * shade + bevel_glint;
+                }
+
+                let faceted = Rgba32F::new(
+                    sanitize_f32(r, 0.0).max(0.0),
+                    sanitize_f32(g, 0.0).max(0.0),
+                    sanitize_f32(b, 0.0).max(0.0),
+                    alpha,
+                );
+                *out_px = if mix >= 1.0 - 1e-6 {
+                    faceted
+                } else {
+                    orig.sanitized().lerp(faceted, mix)
+                };
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Glass Brokers suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -685,6 +1015,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(SectorMirrorEffect),
         Box::new(VoronoiFractureTransition),
         Box::new(FluidRefractEffect),
+        Box::new(PrismFacetsEffect),
     ]
 }
 
@@ -723,6 +1054,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(FluidRefractEffect)
+    ),
+    (
+        GLASS_BROKERS_PRISM_FACETS,
+        c"br.com.bulldog.complements.glass_brokers.prism_facets",
+        1,
+        0,
+        || Box::new(PrismFacetsEffect)
     ),
 );
 
@@ -1076,6 +1414,66 @@ mod tests {
                     .pixels()
                     .iter()
                     .all(|p| p.r.is_finite() && p.a.is_finite())
+            );
+        }
+    }
+
+    #[test]
+    fn prism_facets_refracts_all_three_geometries_disperses_rgb_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = PrismFacetsEffect;
+        let mut id_p = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_p, 0.0), None);
+        id_p.insert("mix", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&id_p, 0.0), Some(IdentityClip::Source));
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(48, 32).unwrap();
+        for y in 0..32u32 {
+            for x in 0..48u32 {
+                let v = x as f32 / 47.0;
+                src.set_pixel(x, y, Rgba32F::new(v, v, v, 1.0));
+            }
+        }
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 48, 32),
+            rod: RectD::new(0.0, 0.0, 48.0, 32.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+
+        for geom in 0..PRISM_GEOMETRIES.len() {
+            let mut p = ParamSet::defaults_from(&effect.descriptor().params);
+            p.insert("geometry", ParamValue::Choice(geom));
+            p.insert("refraction", ParamValue::Double(0.12));
+            p.insert("dispersion", ParamValue::Double(0.8));
+
+            let mut out_a = pool.acquire(1, 1).unwrap();
+            let mut out_b = pool.acquire(1, 1).unwrap();
+            effect
+                .render(&inputs, &mut out_a, &p, &ctx, &mut pool)
+                .unwrap();
+            effect
+                .render(&inputs, &mut out_b, &p, &ctx, &mut pool)
+                .unwrap();
+
+            assert_eq!(out_a, out_b);
+            assert_ne!(out_a, src);
+            // Chromatic prism dispersion separates neutral grey gradient into R != B.
+            assert!(
+                out_a.pixels().iter().any(|px| (px.r - px.b).abs() > 0.03),
+                "geometry {geom} should produce chromatic prism dispersion"
             );
         }
     }

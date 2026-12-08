@@ -35,21 +35,10 @@ jobs:
       - name: Audit SPDX licenses
         run: cargo run -p bulldog_packager -- check-licenses
 
-  build-bundles:
-    name: Build & Archive (${{ matrix.target_label }})
+  build-windows:
+    name: Build & Package (windows-x86_64)
     needs: audit
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS Universal build remains paused until a real Mac is available for host validation.
-        include:
-          - os: windows-latest
-            target_label: windows-x86_64
-            archive_ext: zip
-          - os: ubuntu-latest
-            target_label: linux-x86_64
-            archive_ext: tar.gz
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -59,48 +48,150 @@ jobs:
         run: cargo build --workspace --release
       - name: Package and verify OpenFX bundles
         run: cargo run --release -p bulldog_packager -- package --profile release --out-dir dist
-
-      - name: Assemble Windows release archive
-        if: matrix.os == 'windows-latest'
+      - name: Assemble Windows ZIP & tar.xz archives (with PowerShell & CMD installers)
         shell: pwsh
         run: |
           $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "${{ inputs.tag_label }}" }
-          $stage = "release-stage/BulldogComplements-$tag-windows-x86_64"
+          $base = "BulldogComplements-$tag-windows-x86_64"
+          $stage = "release-stage/$base"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item -Path "dist/Bulldog*.ofx.bundle" -Destination $stage -Recurse -Force
-          Copy-Item -Path "scripts/install-windows.ps1","LICENSE-MIT","LICENSE-APACHE","ATTRIBUTION.md","CATALOG.md","README.md" -Destination $stage -Force
+          Copy-Item -Path "scripts/install-windows.ps1","scripts/install-windows.cmd","LICENSE-MIT","LICENSE-APACHE","ATTRIBUTION.md","CATALOG.md","README.md" -Destination $stage -Force
           New-Item -ItemType Directory -Force -Path "release-artifacts" | Out-Null
-          $zipPath = "release-artifacts/BulldogComplements-$tag-windows-x86_64.zip"
+          $zipPath = "release-artifacts/$base.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
           $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $(Split-Path -Leaf $zipPath)" | Out-File -FilePath "$zipPath.sha256" -Encoding ascii
-
-      - name: Assemble Linux release archive
-        if: matrix.os == 'ubuntu-latest'
+      - name: Assemble Windows tar.xz archive
         shell: bash
         run: |
+          set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
             TAG="${{ inputs.tag_label }}"
           fi
-          STAGE="release-stage/BulldogComplements-${TAG}-linux-x86_64"
+          BASE="BulldogComplements-${TAG}-windows-x86_64"
+          TAR_PATH="release-artifacts/${BASE}.tar.xz"
+          tar -C release-stage -cJf "${TAR_PATH}" "${BASE}"
+          (cd release-artifacts && sha256sum "${BASE}.tar.xz" > "${BASE}.tar.xz.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: release-artifacts/*
+
+  build-linux:
+    name: Build & Package (linux-x86_64)
+    needs: audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run workspace test suite
+        run: cargo test --workspace
+      - name: Build release suite binaries
+        run: cargo build --workspace --release
+      - name: Package and verify OpenFX bundles
+        run: cargo run --release -p bulldog_packager -- package --profile release --out-dir dist
+      - name: Assemble Linux tar.xz & zip archives (with shell installer)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            TAG="${{ inputs.tag_label }}"
+          fi
+          BASE="BulldogComplements-${TAG}-linux-x86_64"
+          STAGE="release-stage/${BASE}"
           mkdir -p "${STAGE}" release-artifacts
           cp -R dist/Bulldog*.ofx.bundle "${STAGE}/"
           cp scripts/install-linux.sh LICENSE-MIT LICENSE-APACHE ATTRIBUTION.md CATALOG.md README.md "${STAGE}/"
           chmod +x "${STAGE}/install-linux.sh"
-          TAR_PATH="release-artifacts/BulldogComplements-${TAG}-linux-x86_64.tar.gz"
-          tar -C release-stage -czf "${TAR_PATH}" "BulldogComplements-${TAG}-linux-x86_64"
-          (cd release-artifacts && sha256sum "$(basename "${TAR_PATH}")" > "$(basename "${TAR_PATH}").sha256")
 
+          TAR_PATH="release-artifacts/${BASE}.tar.xz"
+          tar -C release-stage -cJf "${TAR_PATH}" "${BASE}"
+
+          ZIP_PATH="release-artifacts/${BASE}.zip"
+          (cd release-stage && zip -rq "../${ZIP_PATH}" "${BASE}")
+
+          (cd release-artifacts && sha256sum "${BASE}.tar.xz" > "${BASE}.tar.xz.sha256")
+          (cd release-artifacts && sha256sum "${BASE}.zip" > "${BASE}.zip.sha256")
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.target_label }}
+          name: release-linux-x86_64
+          path: release-artifacts/*
+
+  build-macos:
+    name: Build & Package (macos-universal arm64+x86_64)
+    needs: audit
+    runs-on: macos-14
+    timeout-minutes: 25
+    # Best-effort: never block Windows/Linux release publication if hosted macOS runner queue fails.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Run workspace test suite (native arm64)
+        run: cargo test --workspace
+      - name: Build release suite binaries (arm64 + x86_64)
+        run: |
+          set -euo pipefail
+          cargo build --workspace --exclude bulldog_gpu --release --target aarch64-apple-darwin
+          cargo build --workspace --exclude bulldog_gpu --release --target x86_64-apple-darwin
+      - name: Merge Universal Mach-O binaries with lipo, ad-hoc sign, and package bundles
+        run: |
+          set -euo pipefail
+          mkdir -p target/release
+          for suite in continuus sapphirus dulcia_nitentia caeruleus_nebulosus transitions_3d tracker_man glass_brokers universum particulae_legales; do
+            ARM_LIB="target/aarch64-apple-darwin/release/libbulldog_${suite}_ofx.dylib"
+            X64_LIB="target/x86_64-apple-darwin/release/libbulldog_${suite}_ofx.dylib"
+            UNI_LIB="target/release/libbulldog_${suite}_ofx.dylib"
+            lipo -create "${ARM_LIB}" "${X64_LIB}" -output "${UNI_LIB}"
+            lipo -info "${UNI_LIB}"
+          done
+          cargo run --release -p bulldog_packager -- package --profile release --out-dir dist
+          for ofx in dist/Bulldog*.ofx.bundle/Contents/MacOS/Bulldog*.ofx; do
+            codesign --force --sign - "${ofx}"
+            nm -gU "${ofx}" | grep -E "OfxGet(NumberOfPlugins|Plugin)"
+          done
+      - name: Assemble macOS Universal tar.xz & zip archives (with shell installer)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            TAG="${{ inputs.tag_label }}"
+          fi
+          BASE="BulldogComplements-${TAG}-macos-universal"
+          STAGE="release-stage/${BASE}"
+          mkdir -p "${STAGE}" release-artifacts
+          cp -R dist/Bulldog*.ofx.bundle "${STAGE}/"
+          cp scripts/install-macos.sh LICENSE-MIT LICENSE-APACHE ATTRIBUTION.md CATALOG.md README.md "${STAGE}/"
+          chmod +x "${STAGE}/install-macos.sh"
+
+          TAR_PATH="release-artifacts/${BASE}.tar.xz"
+          tar -C release-stage -cJf "${TAR_PATH}" "${BASE}"
+
+          ZIP_PATH="release-artifacts/${BASE}.zip"
+          (cd release-stage && zip -rq "../${ZIP_PATH}" "${BASE}")
+
+          (cd release-artifacts && shasum -a 256 "${BASE}.tar.xz" > "${BASE}.tar.xz.sha256")
+          (cd release-artifacts && shasum -a 256 "${BASE}.zip" > "${BASE}.zip.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-universal
           path: release-artifacts/*
 
   publish-release:
     name: Publish GitHub Release
-    needs: build-bundles
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [audit, build-windows, build-linux, build-macos]
+    if: >-
+      always()
+      && startsWith(github.ref, 'refs/tags/v')
+      && needs.audit.result == 'success'
+      && needs.build-windows.result == 'success'
+      && needs.build-linux.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -110,6 +201,7 @@ jobs:
           merge-multiple: true
       - name: Combine SHA-256 checksums
         run: |
+          set -euo pipefail
           cd downloaded-artifacts
           cat *.sha256 | sort > SHA256SUMS.txt
           cat SHA256SUMS.txt
@@ -117,9 +209,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          shopt -s nullglob
+          FILES=(downloaded-artifacts/*.zip downloaded-artifacts/*.tar.xz downloaded-artifacts/SHA256SUMS.txt)
           gh release create "${GITHUB_REF_NAME}" \
-            downloaded-artifacts/*.zip \
-            downloaded-artifacts/*.tar.gz \
-            downloaded-artifacts/SHA256SUMS.txt \
+            "${FILES[@]}" \
             --title "Bulldog Complements ${GITHUB_REF_NAME}" \
             --generate-notes

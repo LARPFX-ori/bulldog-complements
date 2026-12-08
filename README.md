@@ -69,11 +69,11 @@ python3 scripts/test-neoveg-ofx.py --host-exe <caminho/para/neoveg.exe> --dist-d
 
 ### Instalação em Hosts OpenFX
 
-Copie as pastas `dist/*.ofx.bundle` para o diretório padrão OpenFX do sistema operacional ou utilize os scripts auxiliares em `scripts/`:
+Os pacotes de release (`.zip` e `.tar.xz`) já incluem os 9 bundles `.ofx.bundle` e scripts de instalação automática para o diretório padrão OpenFX do sistema operacional:
 
-- **Windows:** `.\scripts\install-windows.ps1` (instala em `C:\Program Files\Common Files\OFX\Plugins\`, com suporte a `-TargetDir` e `-DryRun`)
-- **Linux:** `./scripts/install-linux.sh` (instala em `/usr/OFX/Plugins/`, com suporte a `--target-dir` e `--dry-run`)
-- **macOS:** `/Library/OFX/Plugins/` (build macOS pausado até validação em host real macOS)
+- **Windows (`.zip`):** execute `install-windows.cmd` (CMD) ou `install-windows.ps1` (PowerShell) — instala em `C:\Program Files\Common Files\OFX\Plugins\` (com suporte a diretório customizado)
+- **Linux (`.tar.xz` / `.zip`):** execute `sudo ./install-linux.sh` — instala em `/usr/OFX/Plugins/` (com suporte a `--target-dir` e `--dry-run`)
+- **macOS Universal (`arm64` + `x86_64`, `.tar.xz` / `.zip`):** execute `sudo ./install-macos.sh` — instala em `/Library/OFX/Plugins/` e limpa `com.apple.quarantine` (sem validação manual em host real macOS até o momento)
 
 ## Governança e Licença
 

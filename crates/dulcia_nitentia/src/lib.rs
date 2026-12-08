@@ -10,6 +10,9 @@
     clippy::unreachable
 )]
 
+pub mod cube_lut;
+pub use cube_lut::{CUBE_LUT_ID, CubeLut, CubeLutEffect, CubeLutError};
+
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
     BufferPool, ColorSpace, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin,
@@ -1877,6 +1880,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(HueIsolateEffect),
         Box::new(BilateralSmoothEffect),
         Box::new(FilmicCurveEffect),
+        Box::new(CubeLutEffect::default()),
     ]
 }
 
@@ -1943,6 +1947,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(FilmicCurveEffect)
+    ),
+    (
+        DULCIA_CUBE_LUT,
+        c"br.com.bulldog.complements.dulcia_nitentia.cube_lut",
+        1,
+        0,
+        || Box::new(CubeLutEffect::default())
     ),
 );
 

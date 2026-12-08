@@ -10,9 +10,9 @@ Coleção open-source de plug-ins nativos **OpenFX (OFX 1.4)** de efeitos visuai
 - **Desempenho em Qualquer Hardware:** Paralelismo seguro por linhas com `rayon`, pool de buffers reutilizáveis por instância, cancelamento cooperativo (`OfxAbort`) e arquitetura pronta para aceleração GPU com fallback obrigatório em CPU.
 - **Um `.ofx.bundle` por Suíte:** Identificadores OpenFX sob o namespace `br.com.bulldog.complements.*`.
 
-## Suítes da Coleção (55 Plug-ins OpenFX 1.4)
+## Suítes da Coleção (56 Plug-ins OpenFX 1.4)
 
-A coleção conta atualmente com **55 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
+A coleção conta atualmente com **56 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
 
 | Suíte | Crate | Bundle OpenFX | Plug-ins | Domínio |
 | --- | --- | --- | :-: | --- |
@@ -20,7 +20,7 @@ A coleção conta atualmente com **55 plug-ins ativos** distribuídos nas **9 su
 | **Sapphirus** | `sapphirus` | `BulldogSapphirus.ofx.bundle` | 7 | Óptica de precisão, glows HDR, lens flares procedurais, aberração cromática e luz volumétrica |
 | **Dulcia Nitentia** | `dulcia_nitentia` | `BulldogDulciaNitentia.ofx.bundle` | 9 | Color grading, emulação de película, curvas tonais, halation, vinhetas ópticas e grão físico |
 | **Caeruleus Nebulosus** | `caeruleus_nebulosus` | `BulldogCaeruleusNebulosus.ofx.bundle` | 7 | Utilitários de produção, mattes/enquadramento, títulos, PiP e ajustes rápidos |
-| **3D Transitions** | `transitions_3d` | `BulldogTransitions3d.ofx.bundle` | 5 | Transições espaciais e geométricas 3D em perspectiva (`OfxImageEffectContextTransition`) |
+| **3D Transitions** | `transitions_3d` | `BulldogTransitions3d.ofx.bundle` | 6 | Transições espaciais e geométricas 3D em perspectiva (`OfxImageEffectContextTransition`) |
 | **TrackerMan** | `tracker_man` | `BulldogTrackerMan.ofx.bundle` | 3 | Rastreamento planar, transformações projetivas (*corner pin*), estabilização e rotoscopia |
 | **Glass Brokers** | `glass_brokers` | `BulldogGlassBrokers.ofx.bundle` | 5 | Facetas 3D, fraturas, extrusões, refração e transições geométricas estilizadas |
 | **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | 9 | Estilização retrô/analógica (CRT, sinal, varredura, glitch), HUDs e motion graphics |

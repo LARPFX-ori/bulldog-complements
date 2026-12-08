@@ -12,11 +12,12 @@
 
 use core::f32::consts::{PI, TAU};
 
+use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
     BufferPool, ColorSpace, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin,
     IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    frame_time_to_key, hash_2d_signed, hash_u64, render_rows_parallel, safe_clamp_f32,
-    safe_div_f32, sanitize_f32, sanitize_f64,
+    frame_time_to_key, hash_2d_signed, hash_u64, normalized_radius_to_pixels, render_rows_parallel,
+    safe_clamp_f32, safe_div_f32, sanitize_f32, sanitize_f64,
 };
 
 /// OpenFX identifier for the Universum Analog Signal Drift effect.
@@ -1749,6 +1750,282 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
         .collect()
 }
 
+/// OpenFX identifier for the Universum CRT Display emulation effect.
+pub const CRT_DISPLAY_ID: &str = "br.com.bulldog.complements.universum.crt_display";
+
+/// Full cathode-ray tube display emulation with barrel glass curvature, RGB phosphor
+/// aperture grille, resolution-independent scanlines, convergence shift, tube vignette,
+/// and linear phosphor bloom.
+#[derive(Debug, Default)]
+pub struct CrtDisplayEffect;
+
+impl EffectPlugin for CrtDisplayEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: CRT_DISPLAY_ID.to_owned(),
+            label: "Bulldog CRT Display".to_owned(),
+            grouping: "Bulldog Universum".to_owned(),
+            description: "Cathode-ray tube display emulation with barrel curvature, RGB phosphor mask, normalized scanlines, convergence misregistration, vignette, and bloom.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "curvature",
+                    "Tube Curvature",
+                    "Spherical barrel distortion and rounded glass bezel masking",
+                    0.18,
+                    0.0,
+                    0.8,
+                ),
+                ParamDescriptor::double(
+                    "scanline_strength",
+                    "Scanline Depth",
+                    "Intensity of horizontal electron-beam scanline modulation",
+                    0.45,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::int(
+                    "scanline_count",
+                    "Scanline Count",
+                    "Resolution-independent number of virtual TV scanlines across frame height",
+                    240,
+                    40,
+                    720,
+                ),
+                ParamDescriptor::double(
+                    "phosphor_mask",
+                    "Phosphor Mask",
+                    "Visibility of RGB aperture-grille subpixel phosphor triads",
+                    0.35,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::int(
+                    "mask_density",
+                    "Phosphor Triads",
+                    "Resolution-independent number of RGB phosphor triads across frame width",
+                    320,
+                    60,
+                    960,
+                ),
+                ParamDescriptor::double(
+                    "convergence",
+                    "RGB Convergence",
+                    "Normalized horizontal R/B electron-gun misregistration toward tube corners",
+                    0.0025,
+                    0.0,
+                    0.025,
+                ),
+                ParamDescriptor::double(
+                    "bloom",
+                    "Phosphor Bloom",
+                    "Soft linear phosphor halation bleed over adjacent scanlines",
+                    0.35,
+                    0.0,
+                    1.5,
+                ),
+                ParamDescriptor::double(
+                    "vignette",
+                    "Tube Vignette",
+                    "Edge light falloff across the curved CRT faceplate",
+                    0.35,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "flicker",
+                    "Refresh Flicker",
+                    "Subtle deterministic CRT vertical-refresh luminance flicker",
+                    0.05,
+                    0.0,
+                    0.4,
+                ),
+                ParamDescriptor::double(
+                    "mix",
+                    "Mix",
+                    "Blend between original frame (0.0) and CRT display emulation (1.0)",
+                    1.0,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("mix", 1.0, 0.0, 1.0) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0) as f32;
+        if mix <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let curvature = params.get_double("curvature", 0.18, 0.0, 0.8) as f32;
+        let scanline_strength = params.get_double("scanline_strength", 0.45, 0.0, 1.0) as f32;
+        let scanline_count = params.get_int("scanline_count", 240, 40, 720) as f32;
+        let phosphor_mask = params.get_double("phosphor_mask", 0.35, 0.0, 1.0) as f32;
+        let mask_density = params.get_int("mask_density", 320, 60, 960) as f32;
+        let convergence = params.get_double("convergence", 0.0025, 0.0, 0.025) as f32;
+        let bloom = params.get_double("bloom", 0.35, 0.0, 1.5) as f32;
+        let vignette = params.get_double("vignette", 0.35, 0.0, 1.0) as f32;
+        let flicker = params.get_double("flicker", 0.05, 0.0, 0.4) as f32;
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        // Optional pooled phosphor bloom buffer computed once per frame.
+        let mut bloom_buf = if bloom > 1e-5 {
+            let radius_px = normalized_radius_to_pixels(0.012, width, height, MAX_BLUR_RADIUS_PX);
+            if radius_px > 0 {
+                let mut tmp = pool.acquire(width, height)?;
+                let mut scratch = match pool.acquire(width, height) {
+                    Ok(buf) => buf,
+                    Err(err) => {
+                        pool.release(tmp);
+                        return Err(err);
+                    }
+                };
+                let blur_res =
+                    gaussian_approx_blur(src, &mut tmp, &mut scratch, radius_px, ctx.abort);
+                pool.release(scratch);
+                if let Err(err) = blur_res {
+                    pool.release(tmp);
+                    return Err(err);
+                }
+                Some(tmp)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let t = sanitize_f64(ctx.frame_time, 0.0) as f32;
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+        let bezel_corner = (curvature * 0.16).min(0.14);
+        let bezel_inner = (1.0 - bezel_corner).max(0.5);
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+        let bloom_ref = bloom_buf.as_ref();
+
+        let render_res = render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            let cy = v * 2.0 - 1.0;
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+
+            for (x, (orig, out_px)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let u = (x as f32 + 0.5) * inv_w;
+                let cx = u * 2.0 - 1.0;
+                let r2 = cx * cx + cy * cy;
+
+                let warp = 1.0 + curvature * 0.42 * r2;
+                let wx = cx * warp;
+                let wy = cy * warp;
+                let wu = 0.5 * (wx + 1.0);
+                let wv = 0.5 * (wy + 1.0);
+
+                // Anti-aliased rounded glass bezel mask for curved tubes.
+                let bezel_mask = if curvature > 1e-4 {
+                    let qx = (wx.abs() - bezel_inner).max(0.0);
+                    let qy = (wy.abs() - bezel_inner).max(0.0);
+                    let sdf = (qx * qx + qy * qy).sqrt() - bezel_corner;
+                    1.0 - safe_clamp_f32((sdf + 0.008) / 0.016, 0.0, 1.0)
+                } else if (0.0..=1.0).contains(&wu) && (0.0..=1.0).contains(&wv) {
+                    1.0
+                } else {
+                    0.0
+                };
+
+                let crt_px = if bezel_mask <= 1e-5 {
+                    Rgba32F::new(0.0, 0.0, 0.0, orig.sanitized().a)
+                } else {
+                    let conv = convergence * (0.35 + 0.65 * r2.min(2.0));
+                    let sample_r = src.sample_bilinear(wu + conv, wv, false);
+                    let sample_g = src.sample_bilinear(wu, wv, false);
+                    let sample_b = src.sample_bilinear(wu - conv, wv, false);
+                    let mut r = sample_r.r.max(0.0);
+                    let mut g = sample_g.g.max(0.0);
+                    let mut b = sample_b.b.max(0.0);
+                    let alpha = sample_g.a;
+
+                    // Phosphor halation bloom added before scanline/mask attenuation.
+                    if let Some(b_frame) = bloom_ref {
+                        let bp = b_frame.sample_bilinear(wu, wv, false);
+                        let gain = bloom * 0.55;
+                        r += bp.r.max(0.0) * gain;
+                        g += bp.g.max(0.0) * gain;
+                        b += bp.b.max(0.0) * gain;
+                    }
+
+                    // Resolution-independent scanlines (bright beams widen slightly).
+                    if scanline_strength > 1e-5 {
+                        let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).min(1.0);
+                        let wave = 0.5 + 0.5 * (wv * scanline_count * TAU).cos();
+                        let eff_depth = scanline_strength * (1.0 - 0.35 * luma);
+                        let scan_gain = (1.0 - eff_depth) + eff_depth * (0.15 + 1.15 * wave);
+                        r *= scan_gain;
+                        g *= scan_gain;
+                        b *= scan_gain;
+                    }
+
+                    // Resolution-independent RGB aperture-grille phosphor triads.
+                    if phosphor_mask > 1e-5 {
+                        let phase = wu * mask_density * TAU;
+                        let mr = 1.0 + phosphor_mask * 0.45 * phase.cos();
+                        let mg = 1.0 + phosphor_mask * 0.45 * (phase - TAU / 3.0).cos();
+                        let mb = 1.0 + phosphor_mask * 0.45 * (phase - 2.0 * TAU / 3.0).cos();
+                        r *= mr.max(0.2);
+                        g *= mg.max(0.2);
+                        b *= mb.max(0.2);
+                    }
+
+                    // Tube edge vignette + deterministic vertical refresh flicker.
+                    let vig = (1.0 - vignette * 0.52 * r2.min(1.8)).max(0.05);
+                    let flk = 1.0 + flicker * 0.14 * (t * 1.9 + wv * 5.0).sin();
+                    let gain = vig * flk * bezel_mask;
+
+                    Rgba32F::new(
+                        sanitize_f32(r * gain, 0.0).max(0.0),
+                        sanitize_f32(g * gain, 0.0).max(0.0),
+                        sanitize_f32(b * gain, 0.0).max(0.0),
+                        alpha,
+                    )
+                };
+
+                *out_px = if mix >= 1.0 - 1e-6 {
+                    crt_px
+                } else {
+                    orig.sanitized().lerp(crt_px, mix)
+                };
+            }
+        });
+
+        if let Some(tmp) = bloom_buf.take() {
+            pool.release(tmp);
+        }
+        render_res
+    }
+}
+
 /// Instantiates every plugin in the Universum suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
@@ -1761,6 +2038,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(WhipShiftTransition),
         Box::new(FractalFieldEffect),
         Box::new(SignalCutTransition),
+        Box::new(CrtDisplayEffect),
     ]
 }
 
@@ -1820,6 +2098,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(SignalCutTransition)
+    ),
+    (
+        UNIVERSUM_CRT_DISPLAY,
+        c"br.com.bulldog.complements.universum.crt_display",
+        1,
+        0,
+        || Box::new(CrtDisplayEffect)
     ),
 );
 
@@ -2425,5 +2710,69 @@ mod tests {
         assert_eq!(mid_a, mid_b);
         assert!(mid_a.pixels().iter().any(|px| px.r > 0.55 && px.b < 0.45));
         assert!(mid_a.pixels().iter().any(|px| px.b > 0.55 && px.r < 0.45));
+    }
+
+    #[test]
+    fn crt_display_curves_bezel_modulates_scanlines_phosphors_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = CrtDisplayEffect;
+        let mut id_p = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_p, 0.0), None);
+        id_p.insert("mix", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&id_p, 0.0), Some(IdentityClip::Source));
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(48, 48).unwrap();
+        src.pixels_mut().fill(Rgba32F::new(0.6, 0.6, 0.6, 1.0));
+
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        params.insert("curvature", ParamValue::Double(0.45));
+        params.insert("scanline_strength", ParamValue::Double(0.8));
+        params.insert("scanline_count", ParamValue::Int(48));
+        params.insert("phosphor_mask", ParamValue::Double(0.8));
+        params.insert("mask_density", ParamValue::Int(60));
+        params.insert("vignette", ParamValue::Double(0.5));
+
+        let ctx = RenderContext {
+            frame_time: 10.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 48, 48),
+            rod: RectD::new(0.0, 0.0, 48.0, 48.0),
+            color_space: ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::Opaque,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out_a = pool.acquire(1, 1).unwrap();
+        let mut out_b = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out_a, &params, &ctx, &mut pool)
+            .unwrap();
+        effect
+            .render(&inputs, &mut out_b, &params, &ctx, &mut pool)
+            .unwrap();
+        assert_eq!(out_a, out_b);
+
+        // Curved tube corner is darkened into bezel while center stays bright.
+        let center = out_a.get_pixel(24, 24).unwrap();
+        let corner = out_a.get_pixel(0, 0).unwrap();
+        assert!(
+            center.luma_rec709() > 0.3 && corner.luma_rec709() < 0.05,
+            "center={center:?} corner={corner:?}"
+        );
+        // Phosphor mask breaks neutral grey into distinct R/G/B subpixel modulation across X.
+        assert!(
+            (18..30u32).any(|x| {
+                let p = out_a.get_pixel(x, 24).unwrap();
+                (p.r - p.b).abs() > 0.05
+            }),
+            "expected RGB phosphor triad modulation across horizontal center row"
+        );
     }
 }

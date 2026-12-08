@@ -10,9 +10,9 @@ Coleção open-source de plug-ins nativos **OpenFX (OFX 1.4)** de efeitos visuai
 - **Desempenho em Qualquer Hardware:** Paralelismo seguro por linhas com `rayon`, pool de buffers reutilizáveis por instância, cancelamento cooperativo (`OfxAbort`) e arquitetura pronta para aceleração GPU com fallback obrigatório em CPU.
 - **Um `.ofx.bundle` por Suíte:** Identificadores OpenFX sob o namespace `br.com.bulldog.complements.*`.
 
-## Suítes da Coleção (51 Plug-ins OpenFX 1.4)
+## Suítes da Coleção (52 Plug-ins OpenFX 1.4)
 
-A coleção conta atualmente com **51 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
+A coleção conta atualmente com **52 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
 
 | Suíte | Crate | Bundle OpenFX | Plug-ins | Domínio |
 | --- | --- | --- | :-: | --- |
@@ -23,7 +23,7 @@ A coleção conta atualmente com **51 plug-ins ativos** distribuídos nas **9 su
 | **3D Transitions** | `transitions_3d` | `BulldogTransitions3d.ofx.bundle` | 5 | Transições espaciais e geométricas 3D em perspectiva (`OfxImageEffectContextTransition`) |
 | **TrackerMan** | `tracker_man` | `BulldogTrackerMan.ofx.bundle` | 3 | Rastreamento planar, transformações projetivas (*corner pin*), estabilização e rotoscopia |
 | **Glass Brokers** | `glass_brokers` | `BulldogGlassBrokers.ofx.bundle` | 5 | Facetas 3D, fraturas, extrusões, refração e transições geométricas estilizadas |
-| **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | 8 | Estilização retrô/analógica (CRT, sinal, varredura, glitch), HUDs e motion graphics |
+| **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | 9 | Estilização retrô/analógica (CRT, sinal, varredura, glitch), HUDs e motion graphics |
 | **Particulae Legales** | `particulae_legales` | `BulldogParticulaeLegales.ofx.bundle` | 4 | Sistemas determinísticos de partículas procedurais (brasas, fumaça, faíscas, atmosferas) |
 
 Consulte a lista completa de plug-ins implementados, contextos, comportamento de RoD/RoI, `IsIdentity` e identificadores OpenFX em [`CATALOG.md`](CATALOG.md).

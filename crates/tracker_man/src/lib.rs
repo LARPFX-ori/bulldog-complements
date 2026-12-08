@@ -928,6 +928,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         effect
             .render(&inputs, &mut out, &shifted, &ctx, &mut pool)
@@ -976,6 +977,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
         let mut out_trans = pool.acquire(1, 1).unwrap();
         LensUndistortEffect
@@ -1047,6 +1049,7 @@ mod tests {
                     source: Some(&src),
                     source_from: None,
                     source_to: None,
+                    ..Default::default()
                 },
                 &mut inserted,
                 &warp,
@@ -1075,6 +1078,7 @@ mod tests {
                     source: Some(&inserted),
                     source_from: None,
                     source_to: None,
+                    ..Default::default()
                 },
                 &mut recovered,
                 &rectify,
@@ -1098,6 +1102,7 @@ mod tests {
                     source: Some(&src),
                     source_from: None,
                     source_to: None,
+                    ..Default::default()
                 },
                 &mut deg,
                 &collapsed,
@@ -1160,6 +1165,7 @@ mod tests {
                     source: Some(&src),
                     source_from: None,
                     source_to: None,
+                    ..Default::default()
                 },
                 &mut warped,
                 &warp,
@@ -1186,6 +1192,7 @@ mod tests {
                     source: Some(&warped),
                     source_from: None,
                     source_to: None,
+                    ..Default::default()
                 },
                 &mut recovered,
                 &rectify,

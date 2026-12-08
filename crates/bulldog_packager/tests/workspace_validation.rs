@@ -155,6 +155,8 @@ fn every_plugin_survives_hostile_inputs_negative_strides_and_abort() {
                     ParamValue::Rgba([f64::NAN, f64::INFINITY, -5.0, f64::NEG_INFINITY])
                 }
                 ParamKind::Point2D { .. } => ParamValue::Point2D([f64::NAN, f64::INFINITY]),
+                ParamKind::String { .. } => ParamValue::String("x".repeat(32_768)),
+                ParamKind::PushButton | ParamKind::Group { .. } => ParamValue::Button,
             };
             hostile_params.insert(p.name.clone(), val);
         }
@@ -170,11 +172,13 @@ fn every_plugin_survives_hostile_inputs_negative_strides_and_abort() {
                 source: None,
                 source_from: Some(src_view),
                 source_to: Some(src_view),
+                ..Default::default()
             },
             _ => HostRenderInputs {
                 source: Some(src_view),
                 source_from: None,
                 source_to: None,
+                ..Default::default()
             },
         };
         let res = render_effect_safe(
@@ -228,11 +232,13 @@ fn every_plugin_survives_hostile_inputs_negative_strides_and_abort() {
                 source: None,
                 source_from: Some(view_a),
                 source_to: Some(view_b),
+                ..Default::default()
             },
             _ => HostRenderInputs {
                 source: Some(view_a),
                 source_from: None,
                 source_to: None,
+                ..Default::default()
             },
         };
 

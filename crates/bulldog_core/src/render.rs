@@ -12,7 +12,24 @@ use crate::image::{
 };
 use crate::math::{RectD, RectI};
 use crate::param::ParamSet;
-use crate::plugin::{EffectPlugin, IdentityClip, RenderContext, RenderInputs};
+use crate::plugin::{
+    AuxFrame, EffectPlugin, IdentityClip, MAX_AUX_CLIPS, MAX_TEMPORAL_FRAMES, RenderContext,
+    RenderInputs, TemporalFrame,
+};
+
+/// Host-supplied auxiliary clip buffer view passed into [`render_effect_safe`].
+#[derive(Debug, Clone, Copy)]
+pub struct HostAuxImage<'a> {
+    pub name: &'a str,
+    pub image: HostImageRef<'a>,
+}
+
+/// Host-supplied adjacent temporal frame buffer view passed into [`render_effect_safe`].
+#[derive(Debug, Clone, Copy)]
+pub struct HostTemporalImage<'a> {
+    pub time: f64,
+    pub image: HostImageRef<'a>,
+}
 
 /// Host-supplied input image views passed into [`render_effect_safe`].
 #[derive(Debug, Clone, Copy, Default)]
@@ -20,6 +37,8 @@ pub struct HostRenderInputs<'a> {
     pub source: Option<HostImageRef<'a>>,
     pub source_from: Option<HostImageRef<'a>>,
     pub source_to: Option<HostImageRef<'a>>,
+    pub aux: &'a [HostAuxImage<'a>],
+    pub temporal: &'a [HostTemporalImage<'a>],
 }
 
 /// Describes how a render completed.
@@ -118,7 +137,7 @@ pub fn render_effect_safe(
     let window = [width, height];
     let origin = output.origin();
 
-    let mut src_frame = match inputs.source {
+    let src_frame = match inputs.source {
         Some(host_src) => {
             let mut buf = pool.acquire(width, height)?;
             decode_host_to_linear_at(
@@ -134,7 +153,7 @@ pub fn render_effect_safe(
         }
         None => None,
     };
-    let mut from_frame = match inputs.source_from {
+    let from_frame = match inputs.source_from {
         Some(host_from) => {
             let mut buf = pool.acquire(width, height)?;
             decode_host_to_linear_at(
@@ -150,7 +169,7 @@ pub fn render_effect_safe(
         }
         None => None,
     };
-    let mut to_frame = match inputs.source_to {
+    let to_frame = match inputs.source_to {
         Some(host_to) => {
             let mut buf = pool.acquire(width, height)?;
             decode_host_to_linear_at(
@@ -167,7 +186,103 @@ pub fn render_effect_safe(
         None => None,
     };
 
-    let mut out_frame = pool.acquire(width, height)?;
+    let mut aux_decoded: Vec<(&str, LinearFrame)> =
+        Vec::with_capacity(inputs.aux.len().min(MAX_AUX_CLIPS));
+    for aux_in in inputs.aux.iter().take(MAX_AUX_CLIPS) {
+        let mut buf = match pool.acquire(width, height) {
+            Ok(b) => b,
+            Err(err) => {
+                release_render_buffers(
+                    pool,
+                    src_frame,
+                    from_frame,
+                    to_frame,
+                    aux_decoded,
+                    Vec::new(),
+                );
+                return Err(err);
+            }
+        };
+        if let Err(err) = decode_host_to_linear_at(
+            &aux_in.image,
+            &mut buf,
+            window,
+            origin,
+            color_space,
+            premult,
+            abort,
+        ) {
+            pool.release(buf);
+            release_render_buffers(
+                pool,
+                src_frame,
+                from_frame,
+                to_frame,
+                aux_decoded,
+                Vec::new(),
+            );
+            return Err(err);
+        }
+        aux_decoded.push((aux_in.name, buf));
+    }
+
+    let mut temporal_decoded: Vec<(f64, LinearFrame)> =
+        Vec::with_capacity(inputs.temporal.len().min(MAX_TEMPORAL_FRAMES));
+    for temp_in in inputs.temporal.iter().take(MAX_TEMPORAL_FRAMES) {
+        if !temp_in.time.is_finite() {
+            continue;
+        }
+        let mut buf = match pool.acquire(width, height) {
+            Ok(b) => b,
+            Err(err) => {
+                release_render_buffers(
+                    pool,
+                    src_frame,
+                    from_frame,
+                    to_frame,
+                    aux_decoded,
+                    temporal_decoded,
+                );
+                return Err(err);
+            }
+        };
+        if let Err(err) = decode_host_to_linear_at(
+            &temp_in.image,
+            &mut buf,
+            window,
+            origin,
+            color_space,
+            premult,
+            abort,
+        ) {
+            pool.release(buf);
+            release_render_buffers(
+                pool,
+                src_frame,
+                from_frame,
+                to_frame,
+                aux_decoded,
+                temporal_decoded,
+            );
+            return Err(err);
+        }
+        temporal_decoded.push((temp_in.time, buf));
+    }
+
+    let mut out_frame = match pool.acquire(width, height) {
+        Ok(b) => b,
+        Err(err) => {
+            release_render_buffers(
+                pool,
+                src_frame,
+                from_frame,
+                to_frame,
+                aux_decoded,
+                temporal_decoded,
+            );
+            return Err(err);
+        }
+    };
     let bounds = RectI::new(0, 0, width as i32, height as i32);
     let rod = RectD::new(0.0, 0.0, f64::from(width), f64::from(height));
 
@@ -182,24 +297,34 @@ pub fn render_effect_safe(
         abort,
     };
 
+    let aux_refs: Vec<AuxFrame<'_>> = aux_decoded
+        .iter()
+        .map(|(name, frame)| AuxFrame { name, frame })
+        .collect();
+    let temporal_refs: Vec<TemporalFrame<'_>> = temporal_decoded
+        .iter()
+        .map(|(time, frame)| TemporalFrame { time: *time, frame })
+        .collect();
+
     let linear_inputs = RenderInputs {
         source: src_frame.as_ref(),
         source_from: from_frame.as_ref(),
         source_to: to_frame.as_ref(),
+        aux: &aux_refs,
+        temporal: &temporal_refs,
     };
 
     let render_res = plugin.render(&linear_inputs, &mut out_frame, params, &ctx, pool);
 
     // Return acquired input frames to the pool regardless of render outcome.
-    if let Some(f) = src_frame.take() {
-        pool.release(f);
-    }
-    if let Some(f) = from_frame.take() {
-        pool.release(f);
-    }
-    if let Some(f) = to_frame.take() {
-        pool.release(f);
-    }
+    release_render_buffers(
+        pool,
+        src_frame,
+        from_frame,
+        to_frame,
+        aux_decoded,
+        temporal_decoded,
+    );
 
     match render_res {
         Ok(()) => {
@@ -223,5 +348,30 @@ pub fn render_effect_safe(
                 Err(err)
             }
         }
+    }
+}
+
+fn release_render_buffers(
+    pool: &mut BufferPool,
+    src_frame: Option<LinearFrame>,
+    from_frame: Option<LinearFrame>,
+    to_frame: Option<LinearFrame>,
+    aux_decoded: Vec<(&str, LinearFrame)>,
+    temporal_decoded: Vec<(f64, LinearFrame)>,
+) {
+    if let Some(f) = src_frame {
+        pool.release(f);
+    }
+    if let Some(f) = from_frame {
+        pool.release(f);
+    }
+    if let Some(f) = to_frame {
+        pool.release(f);
+    }
+    for (_, f) in aux_decoded {
+        pool.release(f);
+    }
+    for (_, f) in temporal_decoded {
+        pool.release(f);
     }
 }

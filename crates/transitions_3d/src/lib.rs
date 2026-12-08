@@ -1406,6 +1406,7 @@ mod tests {
                 source: None,
                 source_from: Some(&from),
                 source_to: Some(&to),
+                ..Default::default()
             };
             let mut out = pool.acquire(1, 1).unwrap();
             PanelFlipTransition
@@ -1494,6 +1495,7 @@ mod tests {
             source: None,
             source_from: Some(&from),
             source_to: Some(&to),
+            ..Default::default()
         };
         let mut out = pool.acquire(1, 1).unwrap();
         TileCascadeTransition
@@ -1548,6 +1550,7 @@ mod tests {
             source: None,
             source_from: Some(&from),
             source_to: Some(&to),
+            ..Default::default()
         };
         let mut out = pool.acquire(1, 1).unwrap();
         SlatTurnTransition
@@ -1611,6 +1614,7 @@ mod tests {
             source: None,
             source_from: Some(&from),
             source_to: Some(&to),
+            ..Default::default()
         };
 
         let mut out_shadow = pool.acquire(1, 1).unwrap();
@@ -1693,6 +1697,7 @@ mod tests {
             source: None,
             source_from: Some(&from),
             source_to: Some(&to),
+            ..Default::default()
         };
         let mut out = pool.acquire(1, 1).unwrap();
 

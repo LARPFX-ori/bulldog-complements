@@ -3,6 +3,23 @@ use std::collections::BTreeMap;
 use crate::error::{CoreError, CoreResult};
 use crate::math::{safe_clamp_f64, sanitize_f64};
 
+/// Hard upper bound on byte length of any runtime string parameter (§0.4).
+pub const MAX_PARAM_STRING_BYTES: usize = 16_384;
+
+/// UI presentation hint for [`ParamKind::String`] parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StringParamMode {
+    /// Single-line text entry (`OfxParamStringIsSingleLine`).
+    #[default]
+    SingleLine,
+    /// Multi-line text editor (`OfxParamStringIsMultiLine`) for titles and credits.
+    MultiLine,
+    /// File path browser (`OfxParamStringIsFilePath`) for user-supplied assets such as `.cube` LUTs.
+    FilePath,
+    /// Read-only informational label (`OfxParamStringIsLabel`).
+    Label,
+}
+
 /// Parameter kind and bounds advertised to OpenFX hosts.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ParamKind {
@@ -31,6 +48,15 @@ pub enum ParamKind {
         min: [f64; 2],
         max: [f64; 2],
     },
+    /// UTF-8 string parameter (text title, file path, or label).
+    String {
+        default: String,
+        mode: StringParamMode,
+    },
+    /// Action trigger button (`OfxParamTypePushButton`) routed to `OfxActionInstanceChanged`.
+    PushButton,
+    /// Collapsible UI parameter group (`OfxParamTypeGroup`).
+    Group { open_by_default: bool },
 }
 
 /// Metadata describing a single effect parameter.
@@ -40,6 +66,8 @@ pub struct ParamDescriptor {
     pub label: String,
     pub hint: String,
     pub kind: ParamKind,
+    /// Optional parent [`ParamKind::Group`] parameter name for NLE UI organization.
+    pub parent: Option<String>,
 }
 
 impl ParamDescriptor {
@@ -64,6 +92,7 @@ impl ParamDescriptor {
                 display_min: min,
                 display_max: max,
             },
+            parent: None,
         }
     }
 
@@ -82,6 +111,7 @@ impl ParamDescriptor {
             label: label.into(),
             hint: hint.into(),
             kind: ParamKind::Int { default, min, max },
+            parent: None,
         }
     }
 
@@ -98,6 +128,7 @@ impl ParamDescriptor {
             label: label.into(),
             hint: hint.into(),
             kind: ParamKind::Bool { default },
+            parent: None,
         }
     }
 
@@ -118,6 +149,7 @@ impl ParamDescriptor {
                 default,
                 options: options.iter().map(|s| (*s).to_owned()).collect(),
             },
+            parent: None,
         }
     }
 
@@ -134,6 +166,7 @@ impl ParamDescriptor {
             label: label.into(),
             hint: hint.into(),
             kind: ParamKind::Rgba { default },
+            parent: None,
         }
     }
 
@@ -152,7 +185,91 @@ impl ParamDescriptor {
             label: label.into(),
             hint: hint.into(),
             kind: ParamKind::Point2D { default, min, max },
+            parent: None,
         }
+    }
+
+    /// Creates a UTF-8 string parameter descriptor with the specified UI presentation mode.
+    #[must_use]
+    pub fn string(
+        name: impl Into<String>,
+        label: impl Into<String>,
+        hint: impl Into<String>,
+        default: impl Into<String>,
+        mode: StringParamMode,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            label: label.into(),
+            hint: hint.into(),
+            kind: ParamKind::String {
+                default: default.into(),
+                mode,
+            },
+            parent: None,
+        }
+    }
+
+    /// Creates a file-path string parameter descriptor (e.g. for user `.cube` LUT files).
+    #[must_use]
+    pub fn file_path(
+        name: impl Into<String>,
+        label: impl Into<String>,
+        hint: impl Into<String>,
+        default: impl Into<String>,
+    ) -> Self {
+        Self::string(name, label, hint, default, StringParamMode::FilePath)
+    }
+
+    /// Creates a multi-line string parameter descriptor (e.g. for title and credit generators).
+    #[must_use]
+    pub fn multiline_string(
+        name: impl Into<String>,
+        label: impl Into<String>,
+        hint: impl Into<String>,
+        default: impl Into<String>,
+    ) -> Self {
+        Self::string(name, label, hint, default, StringParamMode::MultiLine)
+    }
+
+    /// Creates a push-button action trigger parameter descriptor.
+    #[must_use]
+    pub fn push_button(
+        name: impl Into<String>,
+        label: impl Into<String>,
+        hint: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            label: label.into(),
+            hint: hint.into(),
+            kind: ParamKind::PushButton,
+            parent: None,
+        }
+    }
+
+    /// Creates a collapsible UI group container parameter descriptor.
+    #[must_use]
+    pub fn group(
+        name: impl Into<String>,
+        label: impl Into<String>,
+        hint: impl Into<String>,
+        open_by_default: bool,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            label: label.into(),
+            hint: hint.into(),
+            kind: ParamKind::Group { open_by_default },
+            parent: None,
+        }
+    }
+
+    /// Assigns this parameter to a parent UI [`ParamKind::Group`].
+    #[must_use]
+    pub fn with_parent(mut self, group_name: impl Into<String>) -> Self {
+        self.parent = Some(group_name.into());
+        self
     }
 
     /// Returns the default [`ParamValue`] corresponding to this descriptor.
@@ -165,6 +282,8 @@ impl ParamDescriptor {
             ParamKind::Choice { default, .. } => ParamValue::Choice(*default),
             ParamKind::Rgba { default } => ParamValue::Rgba(*default),
             ParamKind::Point2D { default, .. } => ParamValue::Point2D(*default),
+            ParamKind::String { default, .. } => ParamValue::String(default.clone()),
+            ParamKind::PushButton | ParamKind::Group { .. } => ParamValue::Button,
         }
     }
 
@@ -273,6 +392,15 @@ impl ParamDescriptor {
                     }
                 }
             }
+            ParamKind::String { default, .. } => {
+                if default.len() > MAX_PARAM_STRING_BYTES {
+                    return Err(CoreError::InvalidParameter(format!(
+                        "string parameter '{}' default exceeds max byte length ({MAX_PARAM_STRING_BYTES})",
+                        self.name
+                    )));
+                }
+            }
+            ParamKind::PushButton | ParamKind::Group { .. } => {}
         }
         Ok(())
     }
@@ -287,6 +415,9 @@ pub enum ParamValue {
     Choice(usize),
     Rgba([f64; 4]),
     Point2D([f64; 2]),
+    String(String),
+    /// Marker value for non-valued UI parameters (`PushButton`, `Group`).
+    Button,
 }
 
 /// Evaluated parameter map passed into effect methods.
@@ -309,9 +440,16 @@ impl ParamSet {
     pub fn defaults_from(descriptors: &[ParamDescriptor]) -> Self {
         let mut set = Self::new();
         for desc in descriptors {
-            set.insert(desc.name.clone(), desc.default_value());
+            if !matches!(desc.kind, ParamKind::PushButton | ParamKind::Group { .. }) {
+                set.insert(desc.name.clone(), desc.default_value());
+            }
         }
         set
+    }
+
+    /// Iterates over `(name, value)` pairs in deterministic sorted order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &ParamValue)> {
+        self.values.iter().map(|(k, v)| (k.as_str(), v))
     }
 
     /// Inserts or updates a parameter value.
@@ -411,5 +549,24 @@ impl ParamSet {
             safe_clamp_f64(raw[0], min[0], max[0]) as f32,
             safe_clamp_f64(raw[1], min[1], max[1]) as f32,
         ]
+    }
+
+    /// Reads a bounded UTF-8 string parameter, returning `default` if absent or non-string.
+    #[must_use]
+    pub fn get_string<'a>(&'a self, name: &str, default: &'a str) -> &'a str {
+        let raw = match self.values.get(name) {
+            Some(ParamValue::String(s)) => s.as_str(),
+            _ => default,
+        };
+        if raw.len() <= MAX_PARAM_STRING_BYTES {
+            raw
+        } else {
+            // Slice safely on a UTF-8 character boundary (§0.4).
+            let mut end = MAX_PARAM_STRING_BYTES;
+            while end > 0 && !raw.is_char_boundary(end) {
+                end -= 1;
+            }
+            raw.get(..end).unwrap_or(default)
+        }
     }
 }

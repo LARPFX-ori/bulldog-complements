@@ -1240,6 +1240,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
 
         let mut f100_a = pool.acquire(32, 32).unwrap();
@@ -1290,6 +1291,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
 
         for style in 0..WEATHER_STYLES.len() {
@@ -1359,6 +1361,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
 
         for mode in 0..SPARK_EMITTER_MODES.len() {
@@ -1470,6 +1473,7 @@ mod tests {
             source: Some(&src),
             source_from: None,
             source_to: None,
+            ..Default::default()
         };
 
         let mut params = ParamSet::defaults_from(&effect.descriptor().params);

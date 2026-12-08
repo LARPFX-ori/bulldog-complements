@@ -245,3 +245,92 @@ fn images_are_placed_by_bounds_origin_when_windows_differ() {
     .unwrap();
     assert!(frame.pixels().iter().all(|p| *p == Rgba32F::TRANSPARENT));
 }
+
+#[test]
+fn preset_roundtrip_clamping_and_hostile_inputs() {
+    use bulldog_core::{EffectPreset, MAX_PRESET_BYTES, StringParamMode};
+
+    let descs = vec![
+        ParamDescriptor::group("grp", "Group", "Group hint", true),
+        ParamDescriptor::double("gain", "Gain", "Gain", 1.0, 0.0, 2.0).with_parent("grp"),
+        ParamDescriptor::int("count", "Count", "Count", 4, 1, 16),
+        ParamDescriptor::boolean("invert", "Invert", "Invert", false),
+        ParamDescriptor::choice("mode", "Mode", "Mode", 0, &["A", "B"]),
+        ParamDescriptor::rgba("tint", "Tint", "Tint", [1.0, 0.5, 0.25, 1.0]),
+        ParamDescriptor::point2d(
+            "center",
+            "Center",
+            "Center",
+            [0.5, 0.5],
+            [0.0, 0.0],
+            [1.0, 1.0],
+        ),
+        ParamDescriptor::string(
+            "title",
+            "Title",
+            "Multiline title",
+            "Default",
+            StringParamMode::MultiLine,
+        ),
+        ParamDescriptor::push_button("reset", "Reset", "Reset"),
+    ];
+
+    let mut set = ParamSet::defaults_from(&descs);
+    set.insert("gain", ParamValue::Double(1.75));
+    set.insert("count", ParamValue::Int(12));
+    set.insert("invert", ParamValue::Bool(true));
+    set.insert("mode", ParamValue::Choice(1));
+    set.insert("tint", ParamValue::Rgba([0.9, 0.8, 0.1, 1.0]));
+    set.insert("center", ParamValue::Point2D([0.25, 0.75]));
+    set.insert(
+        "title",
+        ParamValue::String("Line 1\n\"Quoted\" \\ Path".to_owned()),
+    );
+
+    let preset = EffectPreset::from_param_set(
+        "br.com.bulldog.complements.test.demo",
+        "Studio Warm",
+        "Cinema",
+        &set,
+    );
+    let text = preset.to_text();
+    let parsed = EffectPreset::from_text(&text).expect("valid preset must parse");
+    assert_eq!(parsed, preset);
+
+    let applied = parsed.apply_to(&descs);
+    assert!((applied.get_double("gain", 0.0, 0.0, 2.0) - 1.75).abs() < 1e-9);
+    assert_eq!(applied.get_int("count", 1, 1, 16), 12);
+    assert!(applied.get_bool("invert", false));
+    assert_eq!(applied.get_choice("mode", 0, 2), 1);
+    assert_eq!(
+        applied.get_string("title", ""),
+        "Line 1\n\"Quoted\" \\ Path"
+    );
+
+    // Hostile / corrupted presets must return Err without panicking.
+    assert!(EffectPreset::from_text("").is_err());
+    assert!(EffectPreset::from_text("bulldog_preset = 99\n").is_err());
+    assert!(
+        EffectPreset::from_text(
+            "bulldog_preset = 1\nplugin_id = \"x\"\nname = \"y\"\nparam.gain = double(NaN)\n"
+        )
+        .is_err()
+    );
+    assert!(
+        EffectPreset::from_text(
+            "bulldog_preset = 1\nplugin_id = \"x\"\nname = \"y\"\nparam.title = string(\"unterminated\\)\n"
+        )
+        .is_err()
+    );
+    let huge = "a".repeat(MAX_PRESET_BYTES + 16);
+    assert!(EffectPreset::from_text(&huge).is_err());
+
+    // Out-of-range values in a valid preset are safely clamped on `apply_to`.
+    let extreme = EffectPreset::from_text(
+        "bulldog_preset = 1\nplugin_id = \"x\"\nname = \"y\"\nparam.gain = double(999.0)\nparam.mode = choice(99)\n",
+    )
+    .unwrap();
+    let clamped = extreme.apply_to(&descs);
+    assert!((clamped.get_double("gain", 0.0, 0.0, 2.0) - 2.0).abs() < 1e-9);
+    assert_eq!(clamped.get_choice("mode", 0, 2), 1);
+}

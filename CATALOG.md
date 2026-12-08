@@ -10,6 +10,7 @@ Todos os identificadores OpenFX seguem o prefixo `br.com.bulldog.complements.<su
 | **Continuus** | `BulldogContinuus.ofx.bundle` | `br.com.bulldog.complements.continuus.detail_sharpen` | Bulldog Detail Sharpen | Filter | Preserva | Sim (`amount=0` ou `radius=0`) | CPU (rayon) | Implementado |
 | **Continuus** | `BulldogContinuus.ofx.bundle` | `br.com.bulldog.complements.continuus.kinetic_blur` | Bulldog Kinetic Blur | Filter | Preserva | Sim (`amount=0`) | CPU (rayon) | Implementado |
 | **Continuus** | `BulldogContinuus.ofx.bundle` | `br.com.bulldog.complements.continuus.deband_dither` | Bulldog Deband Dither | Filter | Preserva | Sim (`mix=0` ou `threshold=0` e `dither=0`) | CPU (rayon) | Implementado |
+| **Continuus** | `BulldogContinuus.ofx.bundle` | `br.com.bulldog.complements.continuus.relief_emboss` | Bulldog Relief Emboss | Filter | Preserva | Sim (`mix=0` ou `depth=0` em Color Blend) | CPU (rayon) | Implementado |
 | **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.optical_glow` | Bulldog Optical Glow | Filter | Expande | Sim (`intensity=0`) | CPU (rayon) | Implementado |
 | **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.stray_light` | Bulldog Stray Light | Filter | Preserva | Sim (`intensity=0`) | CPU (rayon) | Implementado |
 | **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.chromatic_split` | Bulldog Chromatic Split | Filter | Preserva | Sim (`strength=0` ou todos os shifts em `0`) | CPU (rayon) | Implementado |

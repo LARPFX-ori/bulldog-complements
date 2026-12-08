@@ -1245,6 +1245,175 @@ pub fn suite_descriptors() -> Vec<EffectDescriptor> {
         .collect()
 }
 
+/// OpenFX identifier for the Caeruleus Nebulosus Luma Unmult utility.
+pub const LUMA_UNMULT_ID: &str = "br.com.bulldog.complements.caeruleus_nebulosus.luma_unmult";
+
+const UNMULT_MODES: [&str; 2] = ["Max Channel (Color Preserving)", "Rec.709 Luminance"];
+
+/// Clean alpha extraction from black backgrounds with safe linear unpremultiplication
+/// and black-floor suppression for fire, smoke, flares, and stock optical elements.
+#[derive(Debug, Default)]
+pub struct LumaUnmultEffect;
+
+impl EffectPlugin for LumaUnmultEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: LUMA_UNMULT_ID.to_owned(),
+            label: "Bulldog Luma Unmult".to_owned(),
+            grouping: "Bulldog Caeruleus Nebulosus".to_owned(),
+            description: "Extracts clean transparency from black-background footage with safe linear unpremultiplication and black-floor suppression.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::choice(
+                    "mode",
+                    "Alpha Mode",
+                    "Channel reduction used to derive alpha (Max Channel preserves saturated color)",
+                    0,
+                    &UNMULT_MODES,
+                ),
+                ParamDescriptor::double(
+                    "black_floor",
+                    "Black Floor",
+                    "Suppresses residual near-black background lift to pure transparency",
+                    0.0,
+                    0.0,
+                    0.5,
+                ),
+                ParamDescriptor::double(
+                    "alpha_gamma",
+                    "Alpha Density",
+                    "Shapes extracted alpha falloff (above 1.0 boosts faint smoke opacity)",
+                    1.0,
+                    0.2,
+                    3.0,
+                ),
+                ParamDescriptor::boolean(
+                    "unpremultiply",
+                    "Unpremultiply RGB",
+                    "Divides linear RGB by extracted alpha to prevent dark fringes when compositing",
+                    true,
+                ),
+                ParamDescriptor::double(
+                    "mix",
+                    "Mix",
+                    "Blend between original clip (0.0) and extracted alpha result (1.0)",
+                    1.0,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("mix", 1.0, 0.0, 1.0) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0) as f32;
+        if mix <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let use_luma = params.get_choice("mode", 0, UNMULT_MODES.len()) == 1;
+        let black_floor = params.get_double("black_floor", 0.0, 0.0, 0.5) as f32;
+        let alpha_gamma = params.get_double("alpha_gamma", 1.0, 0.2, 3.0) as f32;
+        let unpremult = params.get_bool("unpremultiply", true);
+
+        let inv_span = safe_div_f32(1.0, (1.0 - black_floor).max(0.05), 1.0);
+        let inv_gamma = safe_div_f32(1.0, alpha_gamma, 1.0);
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            for (s, o) in s_row.iter().zip(out_row.iter_mut()) {
+                let clean = s.sanitized();
+                // Respect any pre-existing alpha before keying black.
+                let pr = clean.r.max(0.0) * clean.a;
+                let pg = clean.g.max(0.0) * clean.a;
+                let pb = clean.b.max(0.0) * clean.a;
+
+                let (r, g, b) = if black_floor > 1e-6 {
+                    (
+                        (pr - black_floor).max(0.0) * inv_span,
+                        (pg - black_floor).max(0.0) * inv_span,
+                        (pb - black_floor).max(0.0) * inv_span,
+                    )
+                } else {
+                    (pr, pg, pb)
+                };
+
+                let raw_a = if use_luma {
+                    0.2126 * r + 0.7152 * g + 0.0722 * b
+                } else {
+                    r.max(g).max(b)
+                };
+                let raw_clamped = safe_clamp_f32(raw_a, 0.0, 1.0);
+                let out_a = if raw_clamped <= 1e-5 {
+                    0.0
+                } else {
+                    safe_clamp_f32(raw_clamped.powf(inv_gamma), 0.0, 1.0)
+                };
+
+                let keyed = if out_a <= 1e-5 {
+                    Rgba32F::TRANSPARENT
+                } else if unpremult {
+                    let inv_a = safe_div_f32(1.0, out_a.max(1e-4), 1.0).min(1000.0);
+                    Rgba32F::new(
+                        sanitize_f32(r * inv_a, 0.0).max(0.0),
+                        sanitize_f32(g * inv_a, 0.0).max(0.0),
+                        sanitize_f32(b * inv_a, 0.0).max(0.0),
+                        out_a,
+                    )
+                } else {
+                    Rgba32F::new(r, g, b, out_a)
+                };
+
+                if mix >= 1.0 - 1e-6 {
+                    *o = keyed;
+                } else {
+                    let inv_m = 1.0 - mix;
+                    let blended_a = safe_clamp_f32(clean.a * inv_m + keyed.a * mix, 0.0, 1.0);
+                    if blended_a <= 1e-6 {
+                        *o = Rgba32F::TRANSPARENT;
+                    } else {
+                        let out_pr = clean.r * clean.a * inv_m + keyed.r * keyed.a * mix;
+                        let out_pg = clean.g * clean.a * inv_m + keyed.g * keyed.a * mix;
+                        let out_pb = clean.b * clean.a * inv_m + keyed.b * keyed.a * mix;
+                        *o = Rgba32F::new(
+                            safe_div_f32(out_pr, blended_a, 0.0),
+                            safe_div_f32(out_pg, blended_a, 0.0),
+                            safe_div_f32(out_pb, blended_a, 0.0),
+                            blended_a,
+                        );
+                    }
+                }
+            }
+        })
+    }
+}
+
 /// Instantiates every plugin in the Caeruleus Nebulosus suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
@@ -1254,6 +1423,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(DropCastEffect),
         Box::new(InsetFrameEffect),
         Box::new(EdgeStrokeEffect),
+        Box::new(LumaUnmultEffect),
     ]
 }
 
@@ -1292,6 +1462,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(EdgeStrokeEffect)
+    ),
+    (
+        CAERULEUS_LUMA_UNMULT,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.luma_unmult",
+        1,
+        0,
+        || Box::new(LumaUnmultEffect)
     ),
 );
 
@@ -1573,5 +1750,65 @@ mod tests {
         // Identity when width == 0 and stroke_only == false.
         params.insert("width", ParamValue::Double(0.0));
         assert_eq!(effect.is_identity(&params, 0.0), Some(IdentityClip::Source));
+    }
+
+    #[test]
+    fn luma_unmult_extracts_clean_alpha_unpremultiplies_and_respects_floor_and_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = LumaUnmultEffect;
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&params, 0.0), None);
+        params.insert("mix", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&params, 0.0), Some(IdentityClip::Source));
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(4, 1).unwrap();
+        // [0] pure black -> transparent; [1] near-black lift -> keyed out by black_floor;
+        // [2] half-bright pure red flame -> alpha 0.5, straight RGB (1, 0, 0);
+        // [3] opaque white -> stays (1, 1, 1, 1).
+        src.set_pixel(0, 0, Rgba32F::new(0.0, 0.0, 0.0, 1.0));
+        src.set_pixel(1, 0, Rgba32F::new(0.04, 0.04, 0.04, 1.0));
+        src.set_pixel(2, 0, Rgba32F::new(0.5, 0.0, 0.0, 1.0));
+        src.set_pixel(3, 0, Rgba32F::new(1.0, 1.0, 1.0, 1.0));
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 4, 1),
+            rod: RectD::new(0.0, 0.0, 4.0, 1.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+
+        let mut out = pool.acquire(1, 1).unwrap();
+        let default_p = ParamSet::defaults_from(&effect.descriptor().params);
+        effect
+            .render(&inputs, &mut out, &default_p, &ctx, &mut pool)
+            .unwrap();
+
+        assert_eq!(out.get_pixel(0, 0).unwrap(), Rgba32F::TRANSPARENT);
+        let flame = out.get_pixel(2, 0).unwrap();
+        assert!(
+            (flame.a - 0.5).abs() < 1e-5 && (flame.r - 1.0).abs() < 1e-5 && flame.g.abs() < 1e-5,
+            "expected unpremultiplied pure red at alpha 0.5: {flame:?}"
+        );
+        let white = out.get_pixel(3, 0).unwrap();
+        assert!((white.a - 1.0).abs() < 1e-5 && (white.r - 1.0).abs() < 1e-5);
+
+        // With black_floor = 0.05, near-black lift pixel (0.04) becomes pure transparent.
+        let mut floor_p = default_p.clone();
+        floor_p.insert("black_floor", ParamValue::Double(0.05));
+        effect
+            .render(&inputs, &mut out, &floor_p, &ctx, &mut pool)
+            .unwrap();
+        assert_eq!(out.get_pixel(1, 0).unwrap(), Rgba32F::TRANSPARENT);
     }
 }

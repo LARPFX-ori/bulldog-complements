@@ -2026,6 +2026,370 @@ impl EffectPlugin for CrtDisplayEffect {
     }
 }
 
+/// OpenFX identifier for the Universum HUD Rings procedural vector overlay.
+pub const HUD_RINGS_ID: &str = "br.com.bulldog.complements.universum.hud_rings";
+
+const HUD_BLEND_MODES: [&str; 2] = ["Add (Glow)", "Normal Over"];
+const DEFAULT_HUD_PRIMARY: [f64; 4] = [0.15, 0.88, 1.0, 1.0];
+const DEFAULT_HUD_ACCENT: [f64; 4] = [1.0, 0.45, 0.12, 1.0];
+const MAX_HUD_RINGS: usize = 8;
+
+#[derive(Clone, Copy)]
+struct HudRingSpec {
+    r: f32,
+    half_w: f32,
+    segments: f32,
+    duty: f32,
+    angle_offset: f32,
+    use_accent: bool,
+}
+
+#[inline]
+fn aa_coverage(dist: f32, aa: f32) -> f32 {
+    let t = safe_clamp_f32(0.5 - safe_div_f32(dist, aa, 0.0), 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Deterministic analytical SDF vector HUD overlay generating concentric segmented arcs,
+/// counter-rotating radial tick scales, crosshair reticles, and holographic glow.
+#[derive(Debug, Default)]
+pub struct HudRingsEffect;
+
+impl EffectPlugin for HudRingsEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: HUD_RINGS_ID.to_owned(),
+            label: "Bulldog HUD Rings".to_owned(),
+            grouping: "Bulldog Universum".to_owned(),
+            description: "Deterministic analytical SDF vector HUD overlay with concentric segmented arcs, radial dial ticks, and crosshair reticle in linear light.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::point2d(
+                    "center",
+                    "Center",
+                    "Normalized center position of the HUD reticle",
+                    [0.5, 0.5],
+                    [-0.5, -0.5],
+                    [1.5, 1.5],
+                ),
+                ParamDescriptor::double(
+                    "radius",
+                    "Outer Radius",
+                    "Normalized outer HUD radius relative to frame height",
+                    0.36,
+                    0.05,
+                    0.95,
+                ),
+                ParamDescriptor::int(
+                    "rings",
+                    "Ring Count",
+                    "Number of concentric segmented vector rings",
+                    4,
+                    1,
+                    MAX_HUD_RINGS as i32,
+                ),
+                ParamDescriptor::double(
+                    "stroke_width",
+                    "Stroke Width",
+                    "Normalized line thickness relative to frame height",
+                    0.004,
+                    0.001,
+                    0.025,
+                ),
+                ParamDescriptor::int(
+                    "tick_count",
+                    "Dial Ticks",
+                    "Number of graduated radial tick marks around the measurement ring",
+                    36,
+                    0,
+                    120,
+                ),
+                ParamDescriptor::double(
+                    "rotation_speed",
+                    "Rotation Speed",
+                    "Counter-rotating angular velocity over timeline time",
+                    0.45,
+                    -3.0,
+                    3.0,
+                ),
+                ParamDescriptor::boolean(
+                    "reticle",
+                    "Center Reticle",
+                    "Draws inner precision crosshair reticle and center marker",
+                    true,
+                ),
+                ParamDescriptor::double(
+                    "opacity",
+                    "Opacity",
+                    "Master visibility of the HUD overlay (0 = off)",
+                    0.85,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::rgba(
+                    "primary_color",
+                    "Primary Color",
+                    "Linear color of primary rings and dial scales",
+                    DEFAULT_HUD_PRIMARY,
+                ),
+                ParamDescriptor::rgba(
+                    "accent_color",
+                    "Accent Color",
+                    "Linear color of accent arcs, major ticks, and center dot",
+                    DEFAULT_HUD_ACCENT,
+                ),
+                ParamDescriptor::choice(
+                    "blend_mode",
+                    "Blend Mode",
+                    "Additive holographic glow or standard alpha-over graphic composite",
+                    0,
+                    &HUD_BLEND_MODES,
+                ),
+                ParamDescriptor::int(
+                    "seed",
+                    "Seed",
+                    "Deterministic seed selecting arc dash counts, duty cycles, and phases",
+                    404,
+                    0,
+                    999_999,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("opacity", 0.85, 0.0, 1.0) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let opacity = params.get_double("opacity", 0.85, 0.0, 1.0) as f32;
+        if opacity <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let [cu, cv] = params.get_point2d("center", [0.5, 0.5], [-0.5, -0.5], [1.5, 1.5]);
+        let outer_r = params.get_double("radius", 0.36, 0.05, 0.95) as f32;
+        let ring_count = params.get_int("rings", 4, 1, MAX_HUD_RINGS as i32) as usize;
+        let stroke_w = params.get_double("stroke_width", 0.004, 0.001, 0.025) as f32;
+        let tick_count = params.get_int("tick_count", 36, 0, 120) as u32;
+        let rot_speed = params.get_double("rotation_speed", 0.45, -3.0, 3.0) as f32;
+        let show_reticle = params.get_bool("reticle", true);
+        let [pr, pg, pb, _] = params.get_rgba("primary_color", DEFAULT_HUD_PRIMARY);
+        let [ar, ag, ab, _] = params.get_rgba("accent_color", DEFAULT_HUD_ACCENT);
+        let additive = params.get_choice("blend_mode", 0, HUD_BLEND_MODES.len()) == 0;
+        let seed = params.get_int("seed", 404, 0, 999_999) as u64;
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let aspect = safe_div_f32(width as f32, height as f32, 1.0);
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+        let aa = safe_div_f32(1.35, height.max(1) as f32, 0.002);
+        let t = (sanitize_f64(ctx.frame_time, 0.0) * 0.04) as f32;
+
+        let cx = cu * aspect;
+        let cy = cv;
+
+        // Precompute bounded concentric ring specifications on stack (zero heap allocation).
+        let mut specs = [HudRingSpec {
+            r: 0.1,
+            half_w: 0.002,
+            segments: 1.0,
+            duty: 1.0,
+            angle_offset: 0.0,
+            use_accent: false,
+        }; MAX_HUD_RINGS];
+
+        let hash_unit = |salt: u64| -> f32 {
+            let h = hash_u64(seed.wrapping_mul(0x9e37_79b9).wrapping_add(salt));
+            ((h >> 40) as f32) * (1.0 / 16_777_216.0)
+        };
+
+        for (i, slot) in specs.iter_mut().take(ring_count).enumerate() {
+            let frac = (i as f32 + 1.0) / ring_count as f32;
+            let r = outer_r * (0.28 + 0.72 * frac);
+            let h0 = hash_unit((i as u64 + 1) * 19);
+            let h1 = hash_unit((i as u64 + 1) * 43);
+            let h2 = hash_unit((i as u64 + 1) * 71);
+            let segs = if i == ring_count - 1 {
+                2.0 + (h0 * 4.0).floor()
+            } else if i % 2 == 0 {
+                3.0 + (h0 * 5.0).floor()
+            } else {
+                1.0
+            };
+            let duty = if segs <= 1.5 { 1.0 } else { 0.42 + 0.34 * h1 };
+            let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let rate = dir * rot_speed * (0.65 + 0.75 * h2);
+            *slot = HudRingSpec {
+                r,
+                half_w: stroke_w * if i % 3 == 0 { 0.85 } else { 0.5 },
+                segments: segs,
+                duty,
+                angle_offset: h2 * TAU + t * rate,
+                use_accent: i == ring_count / 2 && ring_count >= 3,
+            };
+        }
+
+        let tick_r_base = outer_r * 0.76;
+        let tick_minor_len = (outer_r * 0.045).max(stroke_w * 2.5);
+        let tick_major_len = tick_minor_len * 1.9;
+        let tick_spin = -t * rot_speed * 0.35;
+        let tick_step = if tick_count > 0 {
+            TAU / tick_count as f32
+        } else {
+            TAU
+        };
+        let half_stroke = stroke_w * 0.5;
+        let reticle_inner = outer_r * 0.06;
+        let reticle_outer = outer_r * 0.22;
+        let glow_inv = safe_div_f32(1.0, stroke_w * 3.8, 50.0);
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let py = (y as f32 + 0.5) * inv_h;
+            let dy = py - cy;
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let px = (x as f32 + 0.5) * inv_w * aspect;
+                let dx = px - cx;
+                let r = (dx * dx + dy * dy).sqrt();
+                let theta = dy.atan2(dx).rem_euclid(TAU);
+
+                let mut prim_cov = 0.0_f32;
+                let mut acc_cov = 0.0_f32;
+                let mut min_sdf = f32::INFINITY;
+
+                // 1. Concentric segmented vector rings.
+                for ring in specs.iter().take(ring_count) {
+                    let dr = (r - ring.r).abs() - ring.half_w;
+                    let mut d = dr;
+                    if ring.segments > 1.5 && r > 1e-4 {
+                        let sector = TAU / ring.segments;
+                        let a = (theta + ring.angle_offset).rem_euclid(sector);
+                        let half_arc = 0.5 * sector * ring.duty;
+                        let ang_dist = (a - 0.5 * sector).abs() - half_arc;
+                        let arc_len_dist = ang_dist * r;
+                        d = d.max(arc_len_dist);
+                    }
+                    min_sdf = min_sdf.min(d);
+                    let cov = aa_coverage(d, aa);
+                    if ring.use_accent {
+                        acc_cov = acc_cov.max(cov);
+                    } else {
+                        prim_cov = prim_cov.max(cov);
+                    }
+                }
+
+                // 2. Graduated radial dial ticks.
+                if tick_count > 0
+                    && r > tick_r_base - aa * 2.0
+                    && r < tick_r_base + tick_major_len + aa * 2.0
+                {
+                    let a_rot = (theta + tick_spin).rem_euclid(TAU);
+                    let tick_idx = (a_rot / tick_step).round() as u32 % tick_count;
+                    let local_a =
+                        ((a_rot + 0.5 * tick_step).rem_euclid(tick_step)) - 0.5 * tick_step;
+                    let is_major = tick_idx % 6 == 0;
+                    let t_len = if is_major {
+                        tick_major_len
+                    } else {
+                        tick_minor_len
+                    };
+                    let d_ang =
+                        local_a.abs() * r - half_stroke * if is_major { 0.85 } else { 0.55 };
+                    let d_rad = (r - (tick_r_base + 0.5 * t_len)).abs() - 0.5 * t_len;
+                    let d_tick = d_ang.max(d_rad);
+                    min_sdf = min_sdf.min(d_tick);
+                    let cov = aa_coverage(d_tick, aa);
+                    if is_major {
+                        acc_cov = acc_cov.max(cov);
+                    } else {
+                        prim_cov = prim_cov.max(cov * 0.85);
+                    }
+                }
+
+                // 3. Center crosshair reticle + precision dot.
+                if show_reticle && r < reticle_outer + aa * 2.0 {
+                    let ax = dx.abs();
+                    let ay = dy.abs();
+                    let h_bar = (ay - half_stroke * 0.65).max(
+                        (ax - 0.5 * (reticle_inner + reticle_outer)).abs()
+                            - 0.5 * (reticle_outer - reticle_inner),
+                    );
+                    let v_bar = (ax - half_stroke * 0.65).max(
+                        (ay - 0.5 * (reticle_inner + reticle_outer)).abs()
+                            - 0.5 * (reticle_outer - reticle_inner),
+                    );
+                    let d_cross = h_bar.min(v_bar);
+                    let d_dot = r - stroke_w * 1.1;
+                    min_sdf = min_sdf.min(d_cross).min(d_dot);
+                    prim_cov = prim_cov.max(aa_coverage(d_cross, aa));
+                    acc_cov = acc_cov.max(aa_coverage(d_dot, aa));
+                }
+
+                let glow = if additive && min_sdf.is_finite() && min_sdf > 0.0 {
+                    (-min_sdf * glow_inv).exp() * 0.28
+                } else {
+                    0.0
+                };
+
+                let total_cov = (prim_cov.max(acc_cov) + glow).min(1.5);
+                if total_cov <= 1e-5 {
+                    *o = *s;
+                    continue;
+                }
+
+                let acc_mix = if acc_cov + prim_cov > 1e-5 {
+                    safe_clamp_f32(acc_cov / (acc_cov + prim_cov), 0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let hr = pr + (ar - pr) * acc_mix;
+                let hg = pg + (ag - pg) * acc_mix;
+                let hb = pb + (ab - pb) * acc_mix;
+
+                let clean = s.sanitized();
+                if additive {
+                    let e = total_cov * opacity;
+                    let base_r = if clean.a > 1e-6 { clean.r } else { 0.0 };
+                    let base_g = if clean.a > 1e-6 { clean.g } else { 0.0 };
+                    let base_b = if clean.a > 1e-6 { clean.b } else { 0.0 };
+                    let er = hr * e;
+                    let eg = hg * e;
+                    let eb = hb * e;
+                    let emit_a = safe_clamp_f32(er.max(eg).max(eb), 0.0, 1.0);
+                    let out_a = safe_clamp_f32(clean.a + emit_a * (1.0 - clean.a), 0.0, 1.0);
+                    *o = Rgba32F::new(base_r + er, base_g + eg, base_b + eb, out_a);
+                } else {
+                    let cov_a = safe_clamp_f32(prim_cov.max(acc_cov) * opacity, 0.0, 1.0);
+                    *o = Rgba32F::new(hr, hg, hb, cov_a).over(clean);
+                }
+            }
+        })
+    }
+}
+
 /// Instantiates every plugin in the Universum suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
@@ -2039,6 +2403,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(FractalFieldEffect),
         Box::new(SignalCutTransition),
         Box::new(CrtDisplayEffect),
+        Box::new(HudRingsEffect),
     ]
 }
 
@@ -2105,6 +2470,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(CrtDisplayEffect)
+    ),
+    (
+        UNIVERSUM_HUD_RINGS,
+        c"br.com.bulldog.complements.universum.hud_rings",
+        1,
+        0,
+        || Box::new(HudRingsEffect)
     ),
 );
 
@@ -2774,5 +3146,62 @@ mod tests {
             }),
             "expected RGB phosphor triad modulation across horizontal center row"
         );
+    }
+
+    #[test]
+    fn hud_rings_draws_reticle_rotates_deterministically_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = HudRingsEffect;
+        let mut id_p = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_p, 0.0), None);
+        id_p.insert("opacity", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&id_p, 0.0), Some(IdentityClip::Source));
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(64, 64).unwrap();
+        src.pixels_mut().fill(Rgba32F::TRANSPARENT);
+
+        let mut p = ParamSet::defaults_from(&effect.descriptor().params);
+        p.insert("stroke_width", ParamValue::Double(0.012));
+        p.insert("opacity", ParamValue::Double(1.0));
+
+        let mk_ctx = |t: f64| RenderContext {
+            frame_time: t,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 64, 64),
+            rod: RectD::new(0.0, 0.0, 64.0, 64.0),
+            color_space: ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut f10_a = pool.acquire(1, 1).unwrap();
+        let mut f30 = pool.acquire(1, 1).unwrap();
+        let mut f10_b = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut f10_a, &p, &mk_ctx(10.0), &mut pool)
+            .unwrap();
+        effect
+            .render(&inputs, &mut f30, &p, &mk_ctx(30.0), &mut pool)
+            .unwrap();
+        effect
+            .render(&inputs, &mut f10_b, &p, &mk_ctx(10.0), &mut pool)
+            .unwrap();
+
+        assert_eq!(f10_a, f10_b);
+        assert_ne!(f10_a, f30);
+        // Center reticle dot lights up in warm accent color while outer corner stays clear.
+        let center_dot = f10_a.get_pixel(32, 32).unwrap();
+        assert!(
+            center_dot.r > 0.6 && center_dot.a > 0.5,
+            "expected center reticle dot: {center_dot:?}"
+        );
+        assert!(f10_a.get_pixel(1, 1).unwrap().a < 0.05);
     }
 }

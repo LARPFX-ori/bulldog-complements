@@ -1009,6 +1009,231 @@ impl EffectPlugin for DebandDitherEffect {
     }
 }
 
+/// OpenFX identifier for the Continuus Relief Emboss normal-map lighting effect.
+pub const RELIEF_EMBOSS_ID: &str = "br.com.bulldog.complements.continuus.relief_emboss";
+
+const RELIEF_MODES: [&str; 2] = ["Color Blend", "Metallic Relief"];
+const DEFAULT_RELIEF_BASE: [f64; 4] = [0.5, 0.5, 0.5, 1.0];
+
+/// Resolution-independent Sobel normal-map relief emboss with directional Lambert
+/// diffuse and Blinn-Phong specular shading in linear light.
+#[derive(Debug, Default)]
+pub struct ReliefEmbossEffect;
+
+impl EffectPlugin for ReliefEmbossEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: RELIEF_EMBOSS_ID.to_owned(),
+            label: "Bulldog Relief Emboss".to_owned(),
+            grouping: "Bulldog Continuus".to_owned(),
+            description: "Sobel normal-map relief emboss with directional Lambert diffuse and Blinn-Phong specular highlights in Color Blend or Metallic Relief mode.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "depth",
+                    "Relief Depth",
+                    "Height-field gradient scale controlling normal slope steepness",
+                    3.0,
+                    0.0,
+                    15.0,
+                ),
+                ParamDescriptor::double(
+                    "radius",
+                    "Bevel Scale",
+                    "Normalized Sobel kernel step relative to shorter frame dimension",
+                    0.0025,
+                    0.0005,
+                    0.025,
+                ),
+                ParamDescriptor::double(
+                    "light_angle",
+                    "Light Azimuth",
+                    "Directional light azimuth in degrees (135 = top-left key light)",
+                    135.0,
+                    -180.0,
+                    180.0,
+                ),
+                ParamDescriptor::double(
+                    "elevation",
+                    "Light Elevation",
+                    "Directional light elevation angle above the surface plane in degrees",
+                    42.0,
+                    5.0,
+                    85.0,
+                ),
+                ParamDescriptor::double(
+                    "specular",
+                    "Specular",
+                    "Blinn-Phong specular glint intensity on lit relief ridges",
+                    0.45,
+                    0.0,
+                    2.0,
+                ),
+                ParamDescriptor::choice(
+                    "mode",
+                    "Surface Mode",
+                    "Shade original clip colors (Color Blend) or render sculpted metallic relief",
+                    0,
+                    &RELIEF_MODES,
+                ),
+                ParamDescriptor::rgba(
+                    "base_color",
+                    "Relief Albedo",
+                    "Linear surface color used in Metallic Relief mode",
+                    DEFAULT_RELIEF_BASE,
+                ),
+                ParamDescriptor::double(
+                    "mix",
+                    "Mix",
+                    "Blend between original frame (0.0) and relief emboss (1.0)",
+                    1.0,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0);
+        let depth = params.get_double("depth", 3.0, 0.0, 15.0);
+        let metallic = params.get_choice("mode", 0, RELIEF_MODES.len()) == 1;
+        if mix <= 1e-6 || (!metallic && depth <= 1e-6) {
+            Some(IdentityClip::Source)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        if self.is_identity(params, ctx.frame_time).is_some() {
+            return output.copy_from(src);
+        }
+
+        let depth = params.get_double("depth", 3.0, 0.0, 15.0) as f32;
+        let radius_norm = params.get_double("radius", 0.0025, 0.0005, 0.025) as f32;
+        let az_rad = (params.get_double("light_angle", 135.0, -180.0, 180.0) as f32).to_radians();
+        let el_rad = (params.get_double("elevation", 42.0, 5.0, 85.0) as f32).to_radians();
+        let specular = params.get_double("specular", 0.45, 0.0, 2.0) as f32;
+        let metallic = params.get_choice("mode", 0, RELIEF_MODES.len()) == 1;
+        let [br, bg, bb, _] = params.get_rgba("base_color", DEFAULT_RELIEF_BASE);
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0) as f32;
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let ref_dim = width.min(height).max(1) as f32;
+        let step_px = (radius_norm * ref_dim).max(1.0);
+        let du = safe_div_f32(step_px, width.max(1) as f32, 0.0);
+        let dv = safe_div_f32(step_px, height.max(1) as f32, 0.0);
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+
+        // Unit directional light vector L and Blinn-Phong half-vector H (view V = (0, 0, 1)).
+        let cos_el = el_rad.cos();
+        let lx = az_rad.cos() * cos_el;
+        let ly = az_rad.sin() * cos_el;
+        let lz = el_rad.sin();
+
+        let hx = lx;
+        let hy = ly;
+        let hz = lz + 1.0;
+        let h_len = (hx * hx + hy * hy + hz * hz).sqrt().max(1e-6);
+        let (hx, hy, hz) = (hx / h_len, hy / h_len, hz / h_len);
+
+        // Flat surface baseline diffuse so neutral areas in Color Blend stay at gain 1.0.
+        let flat_ndotl = lz.max(0.1);
+        let inv_flat = safe_div_f32(1.0, flat_ndotl, 1.0);
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        let sample_height = |u: f32, v: f32| -> f32 {
+            let p = src.sample_bilinear(u, v, true);
+            p.luma_rec709().max(0.0) * p.a
+        };
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let clean = s.sanitized();
+                if clean.a <= 1e-6 {
+                    *o = Rgba32F::TRANSPARENT;
+                    continue;
+                }
+                let u = (x as f32 + 0.5) * inv_w;
+
+                // 3x3 Sobel height-field gradient in linear luminance.
+                let h_tl = sample_height(u - du, v + dv);
+                let h_tc = sample_height(u, v + dv);
+                let h_tr = sample_height(u + du, v + dv);
+                let h_ml = sample_height(u - du, v);
+                let h_mr = sample_height(u + du, v);
+                let h_bl = sample_height(u - du, v - dv);
+                let h_bc = sample_height(u, v - dv);
+                let h_br = sample_height(u + du, v - dv);
+
+                let gx = (h_tr + 2.0 * h_mr + h_br) - (h_tl + 2.0 * h_ml + h_bl);
+                let gy = (h_tl + 2.0 * h_tc + h_tr) - (h_bl + 2.0 * h_bc + h_br);
+
+                let nx = -gx * depth;
+                let ny = -gy * depth;
+                let nz = 1.0_f32;
+                let n_len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
+                let (nx, ny, nz) = (nx / n_len, ny / n_len, nz / n_len);
+
+                let ndotl = safe_clamp_f32(nx * lx + ny * ly + nz * lz, 0.0, 1.0);
+                let ndoth = safe_clamp_f32(nx * hx + ny * hy + nz * hz, 0.0, 1.0);
+                // Specular only lights angled relief slopes so flat regions don't wash out.
+                let slope_mask = safe_clamp_f32((1.0 - nz) * 8.0, 0.0, 1.0);
+                let spec = ndoth.powi(24) * specular * slope_mask;
+
+                let shaded = if metallic {
+                    let diff = 0.25 + 1.15 * ndotl;
+                    Rgba32F::new(
+                        sanitize_f32(br * diff + spec, 0.0).max(0.0),
+                        sanitize_f32(bg * diff + spec, 0.0).max(0.0),
+                        sanitize_f32(bb * diff + spec, 0.0).max(0.0),
+                        clean.a,
+                    )
+                } else {
+                    let rel_gain = safe_clamp_f32(ndotl * inv_flat, 0.15, 2.2);
+                    Rgba32F::new(
+                        sanitize_f32(clean.r * rel_gain + spec, 0.0).max(0.0),
+                        sanitize_f32(clean.g * rel_gain + spec, 0.0).max(0.0),
+                        sanitize_f32(clean.b * rel_gain + spec, 0.0).max(0.0),
+                        clean.a,
+                    )
+                };
+
+                *o = if mix >= 1.0 - 1e-6 {
+                    shaded
+                } else {
+                    clean.lerp(shaded, mix)
+                };
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Continuus suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -1028,6 +1253,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(DetailSharpenEffect),
         Box::new(KineticBlurEffect),
         Box::new(DebandDitherEffect),
+        Box::new(ReliefEmbossEffect),
     ]
 }
 
@@ -1074,6 +1300,13 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(DebandDitherEffect)
     ),
+    (
+        CONTINUUS_RELIEF_EMBOSS,
+        c"br.com.bulldog.complements.continuus.relief_emboss",
+        1,
+        0,
+        || Box::new(ReliefEmbossEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -1090,7 +1323,7 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 6);
+        assert_eq!(ofx_plugin_count(), 7);
         assert!(!ofx_plugin(0).is_null());
         assert!(ofx_plugin(-1).is_null());
         assert!(!ofx_plugin(1).is_null());
@@ -1098,7 +1331,8 @@ mod tests {
         assert!(!ofx_plugin(3).is_null());
         assert!(!ofx_plugin(4).is_null());
         assert!(!ofx_plugin(5).is_null());
-        assert!(ofx_plugin(6).is_null());
+        assert!(!ofx_plugin(6).is_null());
+        assert!(ofx_plugin(7).is_null());
     }
 
     #[test]
@@ -1576,6 +1810,62 @@ mod tests {
         assert!(
             avg_sharp_edge > 0.55,
             "strong edge should stay crisp: {avg_sharp_edge}"
+        );
+    }
+
+    #[test]
+    fn relief_emboss_lights_opposing_bevels_asymmetrically_and_respects_identity() {
+        use bulldog_core::{BackendKind, NeverAbort, RectI};
+
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+        let effect = ReliefEmbossEffect;
+        let mut id_p = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_p, 0.0), None);
+        id_p.insert("depth", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&id_p, 0.0), Some(IdentityClip::Source));
+
+        // Raised bright square centered in a 32x32 frame.
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(32, 32).unwrap();
+        src.pixels_mut().fill(Rgba32F::new(0.2, 0.2, 0.2, 1.0));
+        for y in 10..=22u32 {
+            for x in 10..=22u32 {
+                src.set_pixel(x, y, Rgba32F::new(0.8, 0.8, 0.8, 1.0));
+            }
+        }
+
+        // Light from left (180 deg): left raised wall (x=10) catches light, right wall (x=22) is shaded.
+        let mut p = ParamSet::defaults_from(&effect.descriptor().params);
+        p.insert("mode", ParamValue::Choice(1)); // Metallic Relief
+        p.insert("light_angle", ParamValue::Double(180.0));
+        p.insert("depth", ParamValue::Double(6.0));
+        p.insert("specular", ParamValue::Double(0.8));
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 32, 32),
+            rod: RectD::new(0.0, 0.0, 32.0, 32.0),
+            color_space: ColorSpace::Linear,
+            premult: PreMultiplication::Opaque,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out, &p, &ctx, &mut pool)
+            .unwrap();
+
+        let lit_wall = out.get_pixel(10, 16).unwrap().r;
+        let shaded_wall = out.get_pixel(22, 16).unwrap().r;
+        assert!(
+            lit_wall > shaded_wall + 0.25,
+            "left bevel should catch light brighter than right bevel: lit={lit_wall} shaded={shaded_wall}"
         );
     }
 }

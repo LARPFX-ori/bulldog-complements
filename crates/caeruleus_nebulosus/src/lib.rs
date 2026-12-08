@@ -11,7 +11,9 @@
 )]
 
 pub mod split_layout;
+pub mod text_title;
 pub use split_layout::{SPLIT_LAYOUT_ID, SplitLayoutEffect};
+pub use text_title::{TEXT_TITLE_ID, TextTitleEffect};
 
 use core::f32::consts::{PI, TAU};
 
@@ -1640,6 +1642,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(LumaUnmultEffect),
         Box::new(LongCastEffect),
         Box::new(SplitLayoutEffect),
+        Box::new(TextTitleEffect::default()),
     ]
 }
 
@@ -1699,6 +1702,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(SplitLayoutEffect)
+    ),
+    (
+        CAERULEUS_TEXT_TITLE,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.text_title",
+        1,
+        0,
+        || Box::new(TextTitleEffect::default())
     ),
 );
 

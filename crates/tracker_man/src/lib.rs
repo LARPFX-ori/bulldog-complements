@@ -585,6 +585,256 @@ impl EffectPlugin for CornerInsertEffect {
     }
 }
 
+/// OpenFX identifier for the TrackerMan Mesh Warp deformable surface plugin.
+pub const MESH_WARP_ID: &str = "br.com.bulldog.complements.tracker_man.mesh_warp";
+
+const MESH_INTERP_MODES: [&str; 2] = ["Smooth Curved (Biquadratic)", "Bilinear Grid"];
+const MESH_EDGE_MODES: [&str; 2] = ["Transparent", "Clamp Edge"];
+
+const MESH_POINT_SPECS: [(&str, &str, [f64; 2]); 9] = [
+    ("p00", "Bottom Left", [0.0, 0.0]),
+    ("p10", "Bottom Center", [0.5, 0.0]),
+    ("p20", "Bottom Right", [1.0, 0.0]),
+    ("p01", "Middle Left", [0.0, 0.5]),
+    ("p11", "Center", [0.5, 0.5]),
+    ("p21", "Middle Right", [1.0, 0.5]),
+    ("p02", "Top Left", [0.0, 1.0]),
+    ("p12", "Top Center", [0.5, 1.0]),
+    ("p22", "Top Right", [1.0, 1.0]),
+];
+
+#[derive(Clone, Copy)]
+struct MeshGrid3x3 {
+    pts: [[f32; 2]; 9],
+    bilinear: bool,
+}
+
+impl MeshGrid3x3 {
+    #[inline]
+    fn pt(&self, ix: usize, iy: usize) -> [f32; 2] {
+        self.pts.get(iy * 3 + ix).copied().unwrap_or([0.5, 0.5])
+    }
+
+    /// Evaluates surface position `(x, y)` and analytical 2x2 Jacobian `(dx/ds, dx/dt, dy/ds, dy/dt)`.
+    #[inline]
+    fn eval_with_jacobian(&self, s: f32, t: f32) -> ([f32; 2], [f32; 4]) {
+        if self.bilinear {
+            let (ix, ls) = if s < 0.5 {
+                (0usize, s * 2.0)
+            } else {
+                (1usize, (s - 0.5) * 2.0)
+            };
+            let (iy, lt) = if t < 0.5 {
+                (0usize, t * 2.0)
+            } else {
+                (1usize, (t - 0.5) * 2.0)
+            };
+            let p00 = self.pt(ix, iy);
+            let p10 = self.pt(ix + 1, iy);
+            let p01 = self.pt(ix, iy + 1);
+            let p11 = self.pt(ix + 1, iy + 1);
+
+            let oms = 1.0 - ls;
+            let omt = 1.0 - lt;
+            let x = p00[0] * oms * omt + p10[0] * ls * omt + p01[0] * oms * lt + p11[0] * ls * lt;
+            let y = p00[1] * oms * omt + p10[1] * ls * omt + p01[1] * oms * lt + p11[1] * ls * lt;
+
+            let dx_ds = 2.0 * ((p10[0] - p00[0]) * omt + (p11[0] - p01[0]) * lt);
+            let dx_dt = 2.0 * ((p01[0] - p00[0]) * oms + (p11[0] - p10[0]) * ls);
+            let dy_ds = 2.0 * ((p10[1] - p00[1]) * omt + (p11[1] - p01[1]) * lt);
+            let dy_dt = 2.0 * ((p01[1] - p00[1]) * oms + (p11[1] - p10[1]) * ls);
+            ([x, y], [dx_ds, dx_dt, dy_ds, dy_dt])
+        } else {
+            // Exact quadratic Lagrange basis interpolating nodes {0.0, 0.5, 1.0}.
+            let bx = [
+                (1.0 - s) * (1.0 - 2.0 * s),
+                4.0 * s * (1.0 - s),
+                s * (2.0 * s - 1.0),
+            ];
+            let by = [
+                (1.0 - t) * (1.0 - 2.0 * t),
+                4.0 * t * (1.0 - t),
+                t * (2.0 * t - 1.0),
+            ];
+            let dbx = [4.0 * s - 3.0, 4.0 - 8.0 * s, 4.0 * s - 1.0];
+            let dby = [4.0 * t - 3.0, 4.0 - 8.0 * t, 4.0 * t - 1.0];
+
+            let (mut x, mut y) = (0.0_f32, 0.0_f32);
+            let (mut dx_ds, mut dx_dt, mut dy_ds, mut dy_dt) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+            for (iy, (&wy, &dwy)) in by.iter().zip(dby.iter()).enumerate() {
+                for (ix, (&wx, &dwx)) in bx.iter().zip(dbx.iter()).enumerate() {
+                    let p = self.pt(ix, iy);
+                    let w = wx * wy;
+                    let dws = dwx * wy;
+                    let dwt = wx * dwy;
+                    x += p[0] * w;
+                    y += p[1] * w;
+                    dx_ds += p[0] * dws;
+                    dx_dt += p[0] * dwt;
+                    dy_ds += p[1] * dws;
+                    dy_dt += p[1] * dwt;
+                }
+            }
+            ([x, y], [dx_ds, dx_dt, dy_ds, dy_dt])
+        }
+    }
+
+    /// Solves `F(s, t) = (u, v)` via bounded damped Newton-Raphson with analytical Jacobian.
+    #[inline]
+    fn invert_point(&self, target_u: f32, target_v: f32) -> Option<(f32, f32)> {
+        let mut s = target_u;
+        let mut t = target_v;
+        for _ in 0..10 {
+            let ([fx, fy], [j00, j01, j10, j11]) = self.eval_with_jacobian(s, t);
+            let rx = fx - target_u;
+            let ry = fy - target_v;
+            let err2 = rx * rx + ry * ry;
+            if err2 <= 1e-10 {
+                return Some((s, t));
+            }
+            let det = j00 * j11 - j01 * j10;
+            if !det.is_finite() || det.abs() <= 1e-7 {
+                return None;
+            }
+            let inv_det = 1.0 / det;
+            let ds = safe_clamp_f32((j11 * rx - j01 * ry) * inv_det, -0.35, 0.35);
+            let dt = safe_clamp_f32((-j10 * rx + j00 * ry) * inv_det, -0.35, 0.35);
+            s -= ds;
+            t -= dt;
+            if !s.is_finite() || !t.is_finite() || s.abs() > 4.0 || t.abs() > 4.0 {
+                return None;
+            }
+        }
+        let ([fx, fy], _) = self.eval_with_jacobian(s, t);
+        let err2 = (fx - target_u).powi(2) + (fy - target_v).powi(2);
+        if err2 <= 1e-4 { Some((s, t)) } else { None }
+    }
+}
+
+/// Deformable 3x3 control-point surface warp supporting smooth curved biquadratic
+/// interpolation and piecewise bilinear grid warping with optional unwarp mode.
+#[derive(Debug, Default)]
+pub struct MeshWarpEffect;
+
+impl MeshWarpEffect {
+    fn grid_is_identity(params: &ParamSet) -> bool {
+        for &(name, _, def) in &MESH_POINT_SPECS {
+            let p = params.get_point2d(name, def, [-1.0, -1.0], [2.0, 2.0]);
+            if (p[0] - def[0] as f32).abs() > 1e-5 || (p[1] - def[1] as f32).abs() > 1e-5 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl EffectPlugin for MeshWarpEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        let mut params: Vec<ParamDescriptor> = MESH_POINT_SPECS
+            .iter()
+            .map(|&(name, label, def)| {
+                ParamDescriptor::point2d(
+                    name,
+                    label,
+                    format!("Normalized 3x3 mesh control point ({label})"),
+                    def,
+                    [-1.0, -1.0],
+                    [2.0, 2.0],
+                )
+            })
+            .collect();
+        params.push(ParamDescriptor::choice(
+            "interpolation",
+            "Surface Mode",
+            "Smooth curved biquadratic surface or piecewise bilinear grid",
+            0,
+            &MESH_INTERP_MODES,
+        ));
+        params.push(ParamDescriptor::boolean(
+            "invert",
+            "Rectify (Unwarp)",
+            "Unwarps a curved surface defined by the 3x3 mesh back to flat frame",
+            false,
+        ));
+        params.push(ParamDescriptor::choice(
+            "edge_mode",
+            "Edge Mode",
+            "Sampling behavior outside the warped mesh boundary",
+            0,
+            &MESH_EDGE_MODES,
+        ));
+
+        EffectDescriptor {
+            identifier: MESH_WARP_ID.to_owned(),
+            label: "Bulldog Mesh Warp".to_owned(),
+            grouping: "Bulldog TrackerMan".to_owned(),
+            description: "Deformable 3x3 control-point mesh warp for curved surface insertion and smooth grid rectification.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params,
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        Self::grid_is_identity(params).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+        if Self::grid_is_identity(params) {
+            return output.copy_from(src);
+        }
+
+        let mut pts = [[0.0_f32; 2]; 9];
+        for (slot, &(name, _, def)) in pts.iter_mut().zip(MESH_POINT_SPECS.iter()) {
+            *slot = params.get_point2d(name, def, [-1.0, -1.0], [2.0, 2.0]);
+        }
+        let bilinear = params.get_choice("interpolation", 0, MESH_INTERP_MODES.len()) == 1;
+        let invert = params.get_bool("invert", false);
+        let clamp_edge = params.get_choice("edge_mode", 0, MESH_EDGE_MODES.len()) == 1;
+
+        let grid = MeshGrid3x3 { pts, bilinear };
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let v = (y as f32 + 0.5) * inv_h;
+            for (x, o) in out_row.iter_mut().enumerate() {
+                let u = (x as f32 + 0.5) * inv_w;
+                let sample_uv = if invert {
+                    let ([su, sv], _) = grid.eval_with_jacobian(u, v);
+                    Some((su, sv))
+                } else {
+                    grid.invert_point(u, v)
+                };
+
+                let Some((su, sv)) = sample_uv else {
+                    *o = Rgba32F::TRANSPARENT;
+                    continue;
+                };
+                if !clamp_edge && (!(0.0..=1.0).contains(&su) || !(0.0..=1.0).contains(&sv)) {
+                    *o = Rgba32F::TRANSPARENT;
+                    continue;
+                }
+                *o = src.sample_bilinear(su, sv, clamp_edge);
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the TrackerMan suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -601,6 +851,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(PlanarTransformEffect),
         Box::new(LensUndistortEffect),
         Box::new(CornerInsertEffect),
+        Box::new(MeshWarpEffect),
     ]
 }
 
@@ -625,6 +876,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(CornerInsertEffect)
+    ),
+    (
+        TRACKER_MAN_MESH_WARP,
+        c"br.com.bulldog.complements.tracker_man.mesh_warp",
+        1,
+        0,
+        || Box::new(MeshWarpEffect)
     ),
 );
 
@@ -848,5 +1106,97 @@ mod tests {
             )
             .unwrap();
         assert!(deg.pixels().iter().all(|p| *p == Rgba32F::TRANSPARENT));
+    }
+
+    #[test]
+    fn mesh_warp_bends_smoothly_roundtrips_with_invert_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = MeshWarpEffect;
+        let defaults = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(
+            effect.is_identity(&defaults, 0.0),
+            Some(IdentityClip::Source)
+        );
+
+        let (w, h) = (32u32, 32u32);
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(w, h).unwrap();
+        for y in 0..h {
+            for x in 0..w {
+                src.set_pixel(
+                    x,
+                    y,
+                    Rgba32F::new(
+                        (x as f32 + 0.5) / w as f32,
+                        (y as f32 + 0.5) / h as f32,
+                        0.5,
+                        1.0,
+                    ),
+                );
+            }
+        }
+
+        let ctx = RenderContext {
+            frame_time: 0.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, w as i32, h as i32),
+            rod: RectD::new(0.0, 0.0, f64::from(w), f64::from(h)),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+
+        // Pull center control point upward by +0.18 in smooth curved mode.
+        let mut warp = defaults.clone();
+        warp.insert("p11", ParamValue::Point2D([0.5, 0.68]));
+        assert_eq!(effect.is_identity(&warp, 0.0), None);
+
+        let mut warped = pool.acquire(1, 1).unwrap();
+        effect
+            .render(
+                &RenderInputs {
+                    source: Some(&src),
+                    source_from: None,
+                    source_to: None,
+                },
+                &mut warped,
+                &warp,
+                &ctx,
+                &mut pool,
+            )
+            .unwrap();
+
+        // Source center (green = 0.5) moved upward to y ~ 0.68 (row 21), so row 16 samples lower green.
+        let mid_before = src.get_pixel(16, 16).unwrap().g;
+        let mid_after = warped.get_pixel(16, 16).unwrap().g;
+        assert!(
+            mid_after < mid_before - 0.1,
+            "upward center pull should shift lower green into center: before={mid_before} after={mid_after}"
+        );
+
+        // Rectify (invert = true) recovers the original center pixel from the warped image.
+        let mut rectify = warp;
+        rectify.insert("invert", ParamValue::Bool(true));
+        let mut recovered = pool.acquire(1, 1).unwrap();
+        effect
+            .render(
+                &RenderInputs {
+                    source: Some(&warped),
+                    source_from: None,
+                    source_to: None,
+                },
+                &mut recovered,
+                &rectify,
+                &ctx,
+                &mut pool,
+            )
+            .unwrap();
+        let rec_mid = recovered.get_pixel(16, 16).unwrap().g;
+        assert!(
+            (rec_mid - mid_before).abs() < 0.05,
+            "unwarp should recover original center green: orig={mid_before} rec={rec_mid}"
+        );
     }
 }

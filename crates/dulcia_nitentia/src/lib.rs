@@ -11,7 +11,9 @@
 )]
 
 pub mod cube_lut;
+pub mod temporal_denoise;
 pub use cube_lut::{CUBE_LUT_ID, CubeLut, CubeLutEffect, CubeLutError};
+pub use temporal_denoise::{TEMPORAL_DENOISE_ID, TemporalDenoiseEffect};
 
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
@@ -1881,6 +1883,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(BilateralSmoothEffect),
         Box::new(FilmicCurveEffect),
         Box::new(CubeLutEffect::default()),
+        Box::new(TemporalDenoiseEffect),
     ]
 }
 
@@ -1954,6 +1957,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(CubeLutEffect::default())
+    ),
+    (
+        DULCIA_TEMPORAL_DENOISE,
+        c"br.com.bulldog.complements.dulcia_nitentia.temporal_denoise",
+        1,
+        0,
+        || Box::new(TemporalDenoiseEffect)
     ),
 );
 

@@ -49,6 +49,7 @@ Todos os identificadores OpenFX seguem o prefixo `br.com.bulldog.complements.<su
 | **TrackerMan** | `BulldogTrackerMan.ofx.bundle` | `br.com.bulldog.complements.tracker_man.lens_undistort` | Bulldog Lens Undistort | Filter | Preserva | Sim (`k1=0`, `k2=0`, `zoom=1`) | CPU (rayon) | Implementado |
 | **TrackerMan** | `BulldogTrackerMan.ofx.bundle` | `br.com.bulldog.complements.tracker_man.corner_insert` | Bulldog Corner Insert | Filter | Preserva | Sim (4 cantos neutros, `edge_softness=0`) | CPU (rayon) | Implementado |
 | **TrackerMan** | `BulldogTrackerMan.ofx.bundle` | `br.com.bulldog.complements.tracker_man.mesh_warp` | Bulldog Mesh Warp | Filter | Preserva | Sim (9 pontos na grade neutra) | CPU (rayon) | Implementado |
+| **TrackerMan** | `BulldogTrackerMan.ofx.bundle` | `br.com.bulldog.complements.tracker_man.clean_plate_fill` | Bulldog Clean Plate Fill | General | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |
 | **Glass Brokers** | `BulldogGlassBrokers.ofx.bundle` | `br.com.bulldog.complements.glass_brokers.facet_wipe` | Bulldog Facet Wipe 3D | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
 | **Glass Brokers** | `BulldogGlassBrokers.ofx.bundle` | `br.com.bulldog.complements.glass_brokers.pixel_smear` | Bulldog Pixel Smear | Filter | Preserva | Sim (`position=1`) | CPU (rayon) | Implementado |
 | **Glass Brokers** | `BulldogGlassBrokers.ofx.bundle` | `br.com.bulldog.complements.glass_brokers.sector_mirror` | Bulldog Sector Mirror | Filter | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |

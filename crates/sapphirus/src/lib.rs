@@ -14,10 +14,10 @@ use core::f32::consts::TAU;
 
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs, Rgba32F, hash_u64,
-    normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f32,
-    sanitize_f64,
+    BufferPool, CoreError, CoreResult, DeterministicRng, EffectContext, EffectDescriptor,
+    EffectPlugin, IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RectD, RenderContext,
+    RenderInputs, Rgba32F, hash_u64, normalized_radius_to_pixels, render_rows_parallel,
+    safe_clamp_f32, safe_div_f32, sanitize_f32, sanitize_f64,
 };
 
 /// OpenFX identifier for the Sapphirus Optical Glow effect.
@@ -1725,6 +1725,412 @@ impl EffectPlugin for ProceduralFlareEffect {
     }
 }
 
+/// OpenFX identifier for the Sapphirus Electric Arc procedural discharge effect.
+pub const ELECTRIC_ARC_ID: &str = "br.com.bulldog.complements.sapphirus.electric_arc";
+
+const MAX_ARC_SEGMENTS: usize = 320;
+const MAIN_SUBDIV_LEVELS: usize = 4; // 16 segments per main bolt
+const BRANCH_SUBDIV_LEVELS: usize = 3; // 8 segments per fork
+const DEFAULT_ARC_COLOR: [f64; 4] = [0.35, 0.65, 1.0, 1.0];
+
+#[derive(Clone, Copy)]
+struct ArcSegment {
+    ax: f32,
+    ay: f32,
+    abx: f32,
+    aby: f32,
+    inv_ab_len2: f32,
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+    core_scale: f32,
+    weight: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_displaced_polyline(
+    out: &mut Vec<ArcSegment>,
+    p0: [f32; 2],
+    p1: [f32; 2],
+    levels: usize,
+    jaggedness: f32,
+    core_scale: f32,
+    weight: f32,
+    halo_r: f32,
+    rng: &mut DeterministicRng,
+) -> Vec<[f32; 2]> {
+    let seg_count = 1usize << levels;
+    let mut pts = Vec::with_capacity(seg_count + 1);
+    pts.push(p0);
+    pts.push(p1);
+
+    let mut amp = jaggedness;
+    for _ in 0..levels {
+        let mut next = Vec::with_capacity(pts.len() * 2 - 1);
+        for pair in pts.windows(2) {
+            let Some(&a) = pair.first() else {
+                continue;
+            };
+            let Some(&b) = pair.get(1) else {
+                continue;
+            };
+            next.push(a);
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            let len = (dx * dx + dy * dy).sqrt();
+            let (nx, ny) = if len > 1e-6 {
+                (-dy / len, dx / len)
+            } else {
+                (0.0, 1.0)
+            };
+            let disp = rng.range_f32(-1.0, 1.0) * len * amp;
+            next.push([
+                0.5 * (a[0] + b[0]) + nx * disp,
+                0.5 * (a[1] + b[1]) + ny * disp,
+            ]);
+        }
+        if let Some(&last) = pts.last() {
+            next.push(last);
+        }
+        pts = next;
+        amp *= 0.68;
+    }
+
+    for pair in pts.windows(2) {
+        if out.len() >= MAX_ARC_SEGMENTS {
+            break;
+        }
+        let Some(&a) = pair.first() else {
+            continue;
+        };
+        let Some(&b) = pair.get(1) else {
+            continue;
+        };
+        let abx = b[0] - a[0];
+        let aby = b[1] - a[1];
+        let ab_len2 = abx * abx + aby * aby;
+        let inv_ab_len2 = if ab_len2 > 1e-10 { 1.0 / ab_len2 } else { 0.0 };
+        out.push(ArcSegment {
+            ax: a[0],
+            ay: a[1],
+            abx,
+            aby,
+            inv_ab_len2,
+            min_x: a[0].min(b[0]) - halo_r,
+            max_x: a[0].max(b[0]) + halo_r,
+            min_y: a[1].min(b[1]) - halo_r,
+            max_y: a[1].max(b[1]) + halo_r,
+            core_scale,
+            weight,
+        });
+    }
+    pts
+}
+
+/// Deterministic procedural electrical discharge arcs between two normalized endpoints
+/// with bounded midpoint displacement, forked branches, and linear plasma glow.
+#[derive(Debug, Default)]
+pub struct ElectricArcEffect;
+
+impl EffectPlugin for ElectricArcEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: ELECTRIC_ARC_ID.to_owned(),
+            label: "Bulldog Electric Arc".to_owned(),
+            grouping: "Bulldog Sapphirus".to_owned(),
+            description: "Deterministic procedural electrical arcs between two normalized endpoints with midpoint displacement, branches, and linear plasma glow.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::point2d(
+                    "start",
+                    "Start Point",
+                    "Normalized origin endpoint of the electrical discharge",
+                    [0.18, 0.5],
+                    [-0.5, -0.5],
+                    [1.5, 1.5],
+                ),
+                ParamDescriptor::point2d(
+                    "end",
+                    "End Point",
+                    "Normalized destination endpoint of the electrical discharge",
+                    [0.82, 0.5],
+                    [-0.5, -0.5],
+                    [1.5, 1.5],
+                ),
+                ParamDescriptor::double(
+                    "intensity",
+                    "Intensity",
+                    "Master linear emission brightness of the plasma arc (0 = off)",
+                    1.2,
+                    0.0,
+                    4.0,
+                ),
+                ParamDescriptor::int(
+                    "bolt_count",
+                    "Bolt Count",
+                    "Number of simultaneous main discharge channels",
+                    2,
+                    1,
+                    6,
+                ),
+                ParamDescriptor::double(
+                    "jaggedness",
+                    "Jaggedness",
+                    "Midpoint displacement amplitude controlling bolt cragginess",
+                    0.22,
+                    0.0,
+                    0.6,
+                ),
+                ParamDescriptor::int(
+                    "branches",
+                    "Branch Forks",
+                    "Number of secondary forked side-arcs spawned from main bolts",
+                    4,
+                    0,
+                    12,
+                ),
+                ParamDescriptor::double(
+                    "core_width",
+                    "Core Width",
+                    "Normalized radius of the white-hot plasma filament core",
+                    0.004,
+                    0.001,
+                    0.025,
+                ),
+                ParamDescriptor::double(
+                    "glow_spread",
+                    "Corona Glow",
+                    "Normalized radius of the colored outer plasma corona",
+                    0.032,
+                    0.004,
+                    0.12,
+                ),
+                ParamDescriptor::double(
+                    "speed",
+                    "Flicker Speed",
+                    "Re-strike animation cadence over timeline time",
+                    12.0,
+                    0.0,
+                    60.0,
+                ),
+                ParamDescriptor::rgba(
+                    "color",
+                    "Corona Color",
+                    "Linear color of the outer electrical plasma glow",
+                    DEFAULT_ARC_COLOR,
+                ),
+                ParamDescriptor::int(
+                    "seed",
+                    "Seed",
+                    "Deterministic seed selecting arc topology and branch forks",
+                    17,
+                    0,
+                    999_999,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        (params.get_double("intensity", 1.2, 0.0, 4.0) <= 1e-6).then_some(IdentityClip::Source)
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        let intensity = params.get_double("intensity", 1.2, 0.0, 4.0) as f32;
+        if intensity <= 1e-6 {
+            return output.copy_from(src);
+        }
+
+        let [su, sv] = params.get_point2d("start", [0.18, 0.5], [-0.5, -0.5], [1.5, 1.5]);
+        let [eu, ev] = params.get_point2d("end", [0.82, 0.5], [-0.5, -0.5], [1.5, 1.5]);
+        let bolt_count = params.get_int("bolt_count", 2, 1, 6) as usize;
+        let jaggedness = params.get_double("jaggedness", 0.22, 0.0, 0.6) as f32;
+        let branches = params.get_int("branches", 4, 0, 12) as usize;
+        let core_w = params.get_double("core_width", 0.004, 0.001, 0.025) as f32;
+        let glow_r =
+            (params.get_double("glow_spread", 0.032, 0.004, 0.12) as f32).max(core_w * 2.0);
+        let speed = params.get_double("speed", 12.0, 0.0, 60.0) as f32;
+        let [cr, cg, cb, _] = params.get_rgba("color", DEFAULT_ARC_COLOR);
+        let seed = params.get_int("seed", 17, 0, 999_999) as u64;
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let aspect = safe_div_f32(width as f32, height as f32, 1.0);
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+
+        let p_start = [su * aspect, sv];
+        let p_end = [eu * aspect, ev];
+        let bolt_dx = p_end[0] - p_start[0];
+        let bolt_dy = p_end[1] - p_start[1];
+        let bolt_len = (bolt_dx * bolt_dx + bolt_dy * bolt_dy).sqrt();
+
+        // Quantize timeline time into deterministic re-strike ticks.
+        let t_clean = sanitize_f64(ctx.frame_time, 0.0);
+        let step_key = if speed <= 1e-4 {
+            0u64
+        } else {
+            ((t_clean * f64::from(speed) * 0.25).floor() as i64) as u64
+        };
+
+        let mut segments = Vec::with_capacity(MAX_ARC_SEGMENTS);
+        let mut anchor_vertices: Vec<[f32; 2]> = Vec::new();
+        for b in 0..bolt_count {
+            let mut rng =
+                DeterministicRng::new(step_key, seed, (b as u64 + 1).wrapping_mul(0x9e37));
+            let weight = if b == 0 {
+                1.0
+            } else {
+                rng.range_f32(0.55, 0.85)
+            };
+            let core_scale = if b == 0 { 1.0 } else { 0.72 };
+            let pts = push_displaced_polyline(
+                &mut segments,
+                p_start,
+                p_end,
+                MAIN_SUBDIV_LEVELS,
+                jaggedness * (1.0 + 0.15 * b as f32),
+                core_scale,
+                weight,
+                glow_r,
+                &mut rng,
+            );
+            if b == 0 {
+                anchor_vertices = pts;
+            }
+        }
+
+        if branches > 0 && anchor_vertices.len() > 2 && bolt_len > 1e-4 {
+            let main_ang = bolt_dy.atan2(bolt_dx);
+            for br in 0..branches {
+                if segments.len() >= MAX_ARC_SEGMENTS {
+                    break;
+                }
+                let mut rng =
+                    DeterministicRng::new(step_key, seed, (br as u64 + 101).wrapping_mul(0x517c));
+                let v_idx = 1 + (rng.next_u64() as usize % (anchor_vertices.len() - 2));
+                let Some(&origin) = anchor_vertices.get(v_idx) else {
+                    continue;
+                };
+                let side = if br % 2 == 0 { 1.0 } else { -1.0 };
+                let fork_ang = main_ang + side * rng.range_f32(0.32, 0.95);
+                let fork_len = bolt_len * rng.range_f32(0.14, 0.34);
+                let tip = [
+                    origin[0] + fork_ang.cos() * fork_len,
+                    origin[1] + fork_ang.sin() * fork_len,
+                ];
+                let _ = push_displaced_polyline(
+                    &mut segments,
+                    origin,
+                    tip,
+                    BRANCH_SUBDIV_LEVELS,
+                    jaggedness * 1.15,
+                    0.55,
+                    rng.range_f32(0.35, 0.65),
+                    glow_r * 0.8,
+                    &mut rng,
+                );
+            }
+        }
+
+        let inv_core_r2 = safe_div_f32(1.0, core_w * core_w, 1.0);
+        let inv_glow_r2 = safe_div_f32(1.0, glow_r * glow_r, 1.0);
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let py = (y as f32 + 0.5) * inv_h;
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+
+            let mut active = [0usize; MAX_ARC_SEGMENTS];
+            let mut active_len = 0usize;
+            for (i, seg) in segments.iter().enumerate() {
+                if py >= seg.min_y
+                    && py <= seg.max_y
+                    && let Some(slot) = active.get_mut(active_len)
+                {
+                    *slot = i;
+                    active_len += 1;
+                }
+            }
+
+            if active_len == 0 {
+                out_row.copy_from_slice(s_row);
+                return;
+            }
+
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let px = (x as f32 + 0.5) * inv_w * aspect;
+                let mut core_acc = 0.0_f32;
+                let mut glow_acc = 0.0_f32;
+
+                for &idx in active.iter().take(active_len) {
+                    let Some(seg) = segments.get(idx) else {
+                        continue;
+                    };
+                    if px < seg.min_x || px > seg.max_x {
+                        continue;
+                    }
+                    let apx = px - seg.ax;
+                    let apy = py - seg.ay;
+                    let proj = if seg.inv_ab_len2 > 0.0 {
+                        safe_clamp_f32((apx * seg.abx + apy * seg.aby) * seg.inv_ab_len2, 0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let dx = apx - seg.abx * proj;
+                    let dy = apy - seg.aby * proj;
+                    let d2 = dx * dx + dy * dy;
+
+                    let glow_n = d2 * inv_glow_r2;
+                    if glow_n < 1.0 {
+                        let falloff = 1.0 - glow_n;
+                        glow_acc += falloff * falloff * falloff * seg.weight;
+                        let core_n = d2 * inv_core_r2 / (seg.core_scale * seg.core_scale).max(0.1);
+                        if core_n < 12.0 {
+                            core_acc += (-core_n).exp() * seg.weight;
+                        }
+                    }
+                }
+
+                if glow_acc <= 1e-6 && core_acc <= 1e-6 {
+                    *o = *s;
+                    continue;
+                }
+
+                let er = sanitize_f32((core_acc * 1.4 + glow_acc * 0.9 * cr) * intensity, 0.0);
+                let eg = sanitize_f32((core_acc * 1.38 + glow_acc * 0.9 * cg) * intensity, 0.0);
+                let eb = sanitize_f32((core_acc * 1.45 + glow_acc * 0.9 * cb) * intensity, 0.0);
+                let clean = s.sanitized();
+                let base_r = if clean.a > 1e-6 { clean.r } else { 0.0 };
+                let base_g = if clean.a > 1e-6 { clean.g } else { 0.0 };
+                let base_b = if clean.a > 1e-6 { clean.b } else { 0.0 };
+                let emit_a = safe_clamp_f32(er.max(eg).max(eb), 0.0, 1.0);
+                let out_a = safe_clamp_f32(clean.a + emit_a * (1.0 - clean.a), 0.0, 1.0);
+                *o = Rgba32F::new(base_r + er, base_g + eg, base_b + eb, out_a);
+            }
+        })
+    }
+}
+
 /// Instantiates every plugin in the Sapphirus suite.
 #[must_use]
 pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
@@ -1735,6 +2141,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(RadialBeamsEffect),
         Box::new(StarGlintEffect),
         Box::new(ProceduralFlareEffect),
+        Box::new(ElectricArcEffect),
     ]
 }
 
@@ -1780,6 +2187,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(ProceduralFlareEffect)
+    ),
+    (
+        SAPPHIRUS_ELECTRIC_ARC,
+        c"br.com.bulldog.complements.sapphirus.electric_arc",
+        1,
+        0,
+        || Box::new(ElectricArcEffect)
     ),
 );
 
@@ -2229,5 +2643,61 @@ mod tests {
             opposite_energy(&out_with_ghosts) > opposite_energy(&out_no_ghosts) + 1.0,
             "aperture ghosts should illuminate opposite optical-axis quadrant"
         );
+    }
+
+    #[test]
+    fn electric_arc_connects_endpoints_is_deterministic_and_respects_identity() {
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+
+        let effect = ElectricArcEffect;
+        let mut id_p = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_p, 0.0), None);
+        id_p.insert("intensity", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&id_p, 0.0), Some(IdentityClip::Source));
+
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(64, 48).unwrap();
+        src.pixels_mut().fill(Rgba32F::TRANSPARENT);
+
+        let mut params = ParamSet::defaults_from(&effect.descriptor().params);
+        params.insert("start", ParamValue::Point2D([0.2, 0.5]));
+        params.insert("end", ParamValue::Point2D([0.8, 0.5]));
+        params.insert("jaggedness", ParamValue::Double(0.15));
+        params.insert("intensity", ParamValue::Double(1.5));
+
+        let mk_ctx = |t: f64| RenderContext {
+            frame_time: t,
+            render_scale: [1.0, 1.0],
+            bounds: bulldog_core::RectI::new(0, 0, 64, 48),
+            rod: RectD::new(0.0, 0.0, 64.0, 48.0),
+            color_space: bulldog_core::ColorSpace::Linear,
+            premult: bulldog_core::PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut f10_a = pool.acquire(1, 1).unwrap();
+        let mut f20 = pool.acquire(1, 1).unwrap();
+        let mut f10_b = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut f10_a, &params, &mk_ctx(10.0), &mut pool)
+            .unwrap();
+        effect
+            .render(&inputs, &mut f20, &params, &mk_ctx(20.0), &mut pool)
+            .unwrap();
+        effect
+            .render(&inputs, &mut f10_b, &params, &mk_ctx(10.0), &mut pool)
+            .unwrap();
+
+        assert_eq!(f10_a, f10_b);
+        assert_ne!(f10_a, f20);
+        // Both endpoints (13, 24) and (51, 24) glow brightly while far top corner stays dark.
+        assert!(f10_a.get_pixel(13, 24).unwrap().b > 0.5);
+        assert!(f10_a.get_pixel(51, 24).unwrap().b > 0.5);
+        assert_eq!(f10_a.get_pixel(1, 46).unwrap(), Rgba32F::TRANSPARENT);
     }
 }

@@ -10,7 +10,7 @@
     clippy::unreachable
 )]
 
-use core::f32::consts::TAU;
+use core::f32::consts::{PI, TAU};
 
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
@@ -1234,6 +1234,195 @@ impl EffectPlugin for ReliefEmbossEffect {
     }
 }
 
+/// OpenFX identifier for the Continuus Blur Dissolve optical transition.
+pub const BLUR_DISSOLVE_ID: &str = "br.com.bulldog.complements.continuus.blur_dissolve";
+
+/// Optical linear-light cross-dissolve transition with Gaussian defocus peaking at
+/// `sin(pi * t)` and optional photographic exposure flash/dip curve.
+#[derive(Debug, Default)]
+pub struct BlurDissolveTransition;
+
+impl EffectPlugin for BlurDissolveTransition {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: BLUR_DISSOLVE_ID.to_owned(),
+            label: "Bulldog Blur Dissolve".to_owned(),
+            grouping: "Bulldog Continuus".to_owned(),
+            description: "Optical linear-light cross-dissolve with Gaussian defocus peaking at midpoint and optional exposure flash or dip.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Transition,
+            params: vec![
+                ParamDescriptor::double(
+                    "Transition",
+                    "Transition",
+                    "Normalized transition progress from SourceFrom (0.0) to SourceTo (1.0)",
+                    0.0,
+                    0.0,
+                    1.0,
+                ),
+                ParamDescriptor::double(
+                    "max_blur",
+                    "Peak Blur Radius",
+                    "Maximum normalized defocus radius at mid-transition",
+                    0.06,
+                    0.0,
+                    0.25,
+                ),
+                ParamDescriptor::double(
+                    "blur_curve",
+                    "Blur Envelope",
+                    "Exponent shaping the sin(pi * t) defocus bell curve",
+                    1.2,
+                    0.4,
+                    3.0,
+                ),
+                ParamDescriptor::double(
+                    "exposure_peak",
+                    "Midpoint Exposure (Stops)",
+                    "Optional photographic exposure flash (+) or dip (-) peaking at midpoint",
+                    0.0,
+                    -4.0,
+                    4.0,
+                ),
+                ParamDescriptor::boolean(
+                    "smooth_dissolve",
+                    "Smooth Cross-Fade",
+                    "Uses cubic smoothstep easing for the outgoing/incoming cross-fade",
+                    true,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let progress = params.get_double("Transition", 0.0, 0.0, 1.0);
+        if progress <= 1e-6 {
+            Some(IdentityClip::SourceFrom)
+        } else if progress >= 1.0 - 1e-6 {
+            Some(IdentityClip::SourceTo)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(from_img) = inputs.source_from else {
+            return Err(CoreError::MissingInputClip("SourceFrom"));
+        };
+        let Some(to_img) = inputs.source_to else {
+            return Err(CoreError::MissingInputClip("SourceTo"));
+        };
+
+        let progress = params.get_double("Transition", 0.0, 0.0, 1.0) as f32;
+        if progress <= 1e-6 {
+            return output.copy_from(from_img);
+        }
+        if progress >= 1.0 - 1e-6 {
+            return output.copy_from(to_img);
+        }
+
+        let max_blur = params.get_double("max_blur", 0.06, 0.0, 0.25);
+        let blur_curve = params.get_double("blur_curve", 1.2, 0.4, 3.0) as f32;
+        let exposure_peak = params.get_double("exposure_peak", 0.0, -4.0, 4.0) as f32;
+        let smooth_dissolve = params.get_bool("smooth_dissolve", true);
+
+        let width = from_img.width();
+        let height = from_img.height();
+        let blend_t = if smooth_dissolve {
+            progress * progress * (3.0 - 2.0 * progress)
+        } else {
+            progress
+        };
+
+        let bell = (progress * PI).sin().max(0.0);
+        let blur_env = bell.powf(blur_curve);
+        let radius_px = normalized_radius_to_pixels(
+            max_blur * f64::from(blur_env),
+            width,
+            height,
+            MAX_BLUR_RADIUS_PX,
+        );
+        let exp_gain = 2.0_f32.powf(exposure_peak * bell * bell);
+
+        let mut mixed = pool.acquire(width, height)?;
+        let inv_w = safe_div_f32(1.0, width as f32, 1.0);
+        let inv_h = safe_div_f32(1.0, height as f32, 1.0);
+        let same_size = to_img.width() == width && to_img.height() == height;
+        let from_pixels = from_img.pixels();
+        let to_pixels = to_img.pixels();
+        let w_usize = width as usize;
+
+        let mix_res = render_rows_parallel(&mut mixed, ctx.abort, |y, row| {
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(f_row) = from_pixels.get(start..start + w_usize) else {
+                return;
+            };
+            if same_size && let Some(t_row) = to_pixels.get(start..start + w_usize) {
+                for ((f_px, t_px), dst) in f_row.iter().zip(t_row.iter()).zip(row.iter_mut()) {
+                    let blended = f_px
+                        .sanitized()
+                        .premultiply()
+                        .lerp(t_px.sanitized().premultiply(), blend_t)
+                        .unpremultiply();
+                    *dst = Rgba32F::new(
+                        sanitize_f32(blended.r * exp_gain, 0.0).max(0.0),
+                        sanitize_f32(blended.g * exp_gain, 0.0).max(0.0),
+                        sanitize_f32(blended.b * exp_gain, 0.0).max(0.0),
+                        blended.a,
+                    );
+                }
+            } else {
+                let v = (y as f32 + 0.5) * inv_h;
+                for (x, (f_px, dst)) in f_row.iter().zip(row.iter_mut()).enumerate() {
+                    let u = (x as f32 + 0.5) * inv_w;
+                    let t_px = to_img.sample_bilinear(u, v, true);
+                    let blended = f_px
+                        .sanitized()
+                        .premultiply()
+                        .lerp(t_px.sanitized().premultiply(), blend_t)
+                        .unpremultiply();
+                    *dst = Rgba32F::new(
+                        sanitize_f32(blended.r * exp_gain, 0.0).max(0.0),
+                        sanitize_f32(blended.g * exp_gain, 0.0).max(0.0),
+                        sanitize_f32(blended.b * exp_gain, 0.0).max(0.0),
+                        blended.a,
+                    );
+                }
+            }
+        });
+        if let Err(err) = mix_res {
+            pool.release(mixed);
+            return Err(err);
+        }
+
+        if radius_px == 0 {
+            let res = output.copy_from(&mixed);
+            pool.release(mixed);
+            return res;
+        }
+
+        let mut scratch = match pool.acquire(width, height) {
+            Ok(buf) => buf,
+            Err(err) => {
+                pool.release(mixed);
+                return Err(err);
+            }
+        };
+        let blur_res = gaussian_approx_blur(&mixed, output, &mut scratch, radius_px, ctx.abort);
+        pool.release(scratch);
+        pool.release(mixed);
+        blur_res
+    }
+}
+
 /// Returns static descriptors for every plugin in the Continuus suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -1254,6 +1443,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(KineticBlurEffect),
         Box::new(DebandDitherEffect),
         Box::new(ReliefEmbossEffect),
+        Box::new(BlurDissolveTransition),
     ]
 }
 
@@ -1307,6 +1497,13 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(ReliefEmbossEffect)
     ),
+    (
+        CONTINUUS_BLUR_DISSOLVE,
+        c"br.com.bulldog.complements.continuus.blur_dissolve",
+        1,
+        0,
+        || Box::new(BlurDissolveTransition)
+    ),
 );
 
 #[cfg(test)]
@@ -1323,7 +1520,7 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 7);
+        assert_eq!(ofx_plugin_count(), 8);
         assert!(!ofx_plugin(0).is_null());
         assert!(ofx_plugin(-1).is_null());
         assert!(!ofx_plugin(1).is_null());
@@ -1332,7 +1529,8 @@ mod tests {
         assert!(!ofx_plugin(4).is_null());
         assert!(!ofx_plugin(5).is_null());
         assert!(!ofx_plugin(6).is_null());
-        assert!(ofx_plugin(7).is_null());
+        assert!(!ofx_plugin(7).is_null());
+        assert!(ofx_plugin(8).is_null());
     }
 
     #[test]
@@ -1866,6 +2064,81 @@ mod tests {
         assert!(
             lit_wall > shaded_wall + 0.25,
             "left bevel should catch light brighter than right bevel: lit={lit_wall} shaded={shaded_wall}"
+        );
+    }
+
+    #[test]
+    fn blur_dissolve_blurs_at_midpoint_boosts_exposure_and_respects_endpoints() {
+        use bulldog_core::{BackendKind, NeverAbort, RectI};
+
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+        let effect = BlurDissolveTransition;
+        let mut p = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&p, 0.0), Some(IdentityClip::SourceFrom));
+        p.insert("Transition", ParamValue::Double(1.0));
+        assert_eq!(effect.is_identity(&p, 0.0), Some(IdentityClip::SourceTo));
+
+        // Sharp split edge on SourceFrom & SourceTo: mid-transition blur must soften the step.
+        let mut pool = BufferPool::new();
+        let mut from = pool.acquire(32, 16).unwrap();
+        let mut to = pool.acquire(32, 16).unwrap();
+        for y in 0..16u32 {
+            for x in 0..32u32 {
+                let f_px = if x < 16 {
+                    Rgba32F::new(1.0, 0.0, 0.0, 1.0)
+                } else {
+                    Rgba32F::new(0.0, 0.0, 0.0, 1.0)
+                };
+                let t_px = if x < 16 {
+                    Rgba32F::new(0.0, 0.0, 0.0, 1.0)
+                } else {
+                    Rgba32F::new(0.0, 0.0, 1.0, 1.0)
+                };
+                from.set_pixel(x, y, f_px);
+                to.set_pixel(x, y, t_px);
+            }
+        }
+
+        let ctx = RenderContext {
+            frame_time: 10.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 32, 16),
+            rod: RectD::new(0.0, 0.0, 32.0, 16.0),
+            color_space: ColorSpace::Linear,
+            premult: PreMultiplication::Opaque,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: None,
+            source_from: Some(&from),
+            source_to: Some(&to),
+        };
+
+        p.insert("Transition", ParamValue::Double(0.5));
+        p.insert("max_blur", ParamValue::Double(0.2));
+        let mut out_neutral = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out_neutral, &p, &ctx, &mut pool)
+            .unwrap();
+
+        // Across the center boundary (x=16), blurred red bleeds right and blurred blue bleeds left.
+        let mid_right = out_neutral.get_pixel(17, 8).unwrap();
+        assert!(
+            mid_right.r > 0.05 && mid_right.b > 0.25,
+            "expected blurred cross-bleed at midpoint: {mid_right:?}"
+        );
+
+        // Positive exposure_peak (+1.0 stop) doubles linear brightness at t=0.5.
+        let mut flash_p = p.clone();
+        flash_p.insert("exposure_peak", ParamValue::Double(1.0));
+        let mut out_flash = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out_flash, &flash_p, &ctx, &mut pool)
+            .unwrap();
+        assert!(
+            (out_flash.get_pixel(17, 8).unwrap().b - mid_right.b * 2.0).abs() < 1e-3,
+            "midpoint +1 stop exposure should double linear value"
         );
     }
 }

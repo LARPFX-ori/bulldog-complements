@@ -16,8 +16,8 @@ use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
     BufferPool, ColorSpace, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin,
     IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs,
-    Rgba32F, normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32, safe_div_f32,
-    sanitize_f32,
+    Rgba32F, frame_time_to_key, hash_2d, normalized_radius_to_pixels, render_rows_parallel,
+    safe_clamp_f32, safe_div_f32, sanitize_f32,
 };
 
 /// OpenFX identifier for the Continuus Soft Blur effect.
@@ -789,6 +789,226 @@ impl EffectPlugin for KineticBlurEffect {
     }
 }
 
+/// OpenFX identifier for the Continuus Deband Dither gradient smoothing utility.
+pub const DEBAND_DITHER_ID: &str = "br.com.bulldog.complements.continuus.deband_dither";
+
+#[inline]
+fn interleaved_gradient_noise(x: f32, y: f32) -> f32 {
+    let dot = 0.067_110_56 * x + 0.005_837_15 * y;
+    (52.982_918 * dot.fract()).fract()
+}
+
+/// Adaptive gradient debanding via threshold-gated symmetric multi-ring sampling
+/// paired with deterministic Interleaved Gradient Noise triangular dithering.
+#[derive(Debug, Default)]
+pub struct DebandDitherEffect;
+
+impl EffectPlugin for DebandDitherEffect {
+    fn descriptor(&self) -> EffectDescriptor {
+        EffectDescriptor {
+            identifier: DEBAND_DITHER_ID.to_owned(),
+            label: "Bulldog Deband Dither".to_owned(),
+            grouping: "Bulldog Continuus".to_owned(),
+            description: "Removes quantization banding in smooth gradients using threshold-gated symmetric sampling and Interleaved Gradient Noise dithering.".to_owned(),
+            version_major: 1,
+            version_minor: 0,
+            context: EffectContext::Filter,
+            params: vec![
+                ParamDescriptor::double(
+                    "threshold",
+                    "Band Threshold",
+                    "Maximum linear channel difference smoothed as banding (preserves sharper edges)",
+                    0.035,
+                    0.0,
+                    0.25,
+                ),
+                ParamDescriptor::double(
+                    "radius",
+                    "Search Radius",
+                    "Normalized debanding search radius relative to the shorter frame dimension",
+                    0.03,
+                    0.002,
+                    0.15,
+                ),
+                ParamDescriptor::int(
+                    "iterations",
+                    "Rings",
+                    "Number of progressive symmetric sampling rings per pixel",
+                    2,
+                    1,
+                    4,
+                ),
+                ParamDescriptor::double(
+                    "dither",
+                    "Dither Strength",
+                    "Amplitude of zero-mean triangular Interleaved Gradient Noise dithering",
+                    0.004,
+                    0.0,
+                    0.04,
+                ),
+                ParamDescriptor::boolean(
+                    "animate_noise",
+                    "Animate Pattern",
+                    "Varies deterministic sampling angles and dither phase across frames",
+                    true,
+                ),
+                ParamDescriptor::double(
+                    "mix",
+                    "Mix",
+                    "Blend between original frame (0.0) and debanded output (1.0)",
+                    1.0,
+                    0.0,
+                    1.0,
+                ),
+            ],
+        }
+    }
+
+    fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0);
+        let threshold = params.get_double("threshold", 0.035, 0.0, 0.25);
+        let dither = params.get_double("dither", 0.004, 0.0, 0.04);
+        if mix <= 1e-6 || (threshold <= 1e-6 && dither <= 1e-6) {
+            Some(IdentityClip::Source)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &self,
+        inputs: &RenderInputs<'_>,
+        output: &mut LinearFrame,
+        params: &ParamSet,
+        ctx: &RenderContext<'_>,
+        _pool: &mut BufferPool,
+    ) -> CoreResult<()> {
+        let Some(src) = inputs.source else {
+            return Err(CoreError::MissingInputClip("Source"));
+        };
+        if self.is_identity(params, ctx.frame_time).is_some() {
+            return output.copy_from(src);
+        }
+
+        let threshold = params.get_double("threshold", 0.035, 0.0, 0.25) as f32;
+        let radius_norm = params.get_double("radius", 0.03, 0.002, 0.15);
+        let iterations = params.get_int("iterations", 2, 1, 4) as usize;
+        let dither = params.get_double("dither", 0.004, 0.0, 0.04) as f32;
+        let animate = params.get_bool("animate_noise", true);
+        let mix = params.get_double("mix", 1.0, 0.0, 1.0) as f32;
+
+        let width = src.width();
+        let height = src.height();
+        output.resize_clear(width, height)?;
+
+        let radius_px =
+            normalized_radius_to_pixels(radius_norm, width, height, MAX_BLUR_RADIUS_PX) as f32;
+        let frame_key = if animate {
+            frame_time_to_key(ctx.frame_time)
+        } else {
+            0u64
+        };
+        let phase_x = ((frame_key & 0xFF) as f32) * 5.588_238;
+        let phase_y = (((frame_key >> 8) & 0xFF) as f32) * 5.588_238;
+        let inv_iters = 1.0 / iterations as f32;
+        let inv_thresh = safe_div_f32(1.0, threshold, 0.0);
+
+        let src_pixels = src.pixels();
+        let w_usize = width as usize;
+
+        render_rows_parallel(output, ctx.abort, |y, out_row| {
+            let yi = y as i32;
+            let start = (y as usize).saturating_mul(w_usize);
+            let Some(s_row) = src_pixels.get(start..start + w_usize) else {
+                return;
+            };
+
+            for (x, (s, o)) in s_row.iter().zip(out_row.iter_mut()).enumerate() {
+                let clean = s.sanitized();
+                if clean.a <= 1e-6 {
+                    *o = Rgba32F::TRANSPARENT;
+                    continue;
+                }
+
+                let xi = x as i32;
+                let mut r = clean.r;
+                let mut g = clean.g;
+                let mut b = clean.b;
+
+                if threshold > 1e-6 && radius_px >= 1.0 {
+                    for iter in 0..iterations {
+                        let seed_a = (iter as u64 + 1).wrapping_mul(0x9e37);
+                        let seed_r = (iter as u64 + 1).wrapping_mul(0x517c);
+                        let ang = hash_2d(xi, yi, frame_key, seed_a) * TAU;
+                        let r_jit = 0.5 + 0.5 * hash_2d(xi, yi, frame_key, seed_r);
+                        let dist = (radius_px * ((iter as f32 + r_jit) * inv_iters)).max(1.0);
+                        let dx = (ang.cos() * dist).round() as i32;
+                        let dy = (ang.sin() * dist).round() as i32;
+
+                        let p0 =
+                            src.get_pixel_clamped(xi.saturating_add(dx), yi.saturating_add(dy));
+                        let p1 =
+                            src.get_pixel_clamped(xi.saturating_sub(dx), yi.saturating_sub(dy));
+                        let p2 =
+                            src.get_pixel_clamped(xi.saturating_sub(dy), yi.saturating_add(dx));
+                        let p3 =
+                            src.get_pixel_clamped(xi.saturating_add(dy), yi.saturating_sub(dx));
+
+                        // Skip ring if any neighbor has starkly different alpha (cutout boundary).
+                        let alpha_span = (p0.a - clean.a)
+                            .abs()
+                            .max((p1.a - clean.a).abs())
+                            .max((p2.a - clean.a).abs())
+                            .max((p3.a - clean.a).abs());
+                        if alpha_span > 0.05 {
+                            continue;
+                        }
+
+                        let avg_r = 0.25 * (p0.r + p1.r + p2.r + p3.r);
+                        let avg_g = 0.25 * (p0.g + p1.g + p2.g + p3.g);
+                        let avg_b = 0.25 * (p0.b + p1.b + p2.b + p3.b);
+
+                        let diff = (avg_r - r)
+                            .abs()
+                            .max((avg_g - g).abs())
+                            .max((avg_b - b).abs());
+                        let norm = diff * inv_thresh;
+                        if norm < 1.0 {
+                            let w = 1.0 - norm * norm;
+                            r += (avg_r - r) * w;
+                            g += (avg_g - g) * w;
+                            b += (avg_b - b) * w;
+                        }
+                    }
+                }
+
+                if dither > 1e-6 {
+                    let xf = x as f32 + phase_x;
+                    let yf = y as f32 + phase_y;
+                    let n1 = interleaved_gradient_noise(xf, yf);
+                    let n2 = interleaved_gradient_noise(xf + 17.0, yf + 31.0);
+                    let tri = (n1 - n2) * dither;
+                    r = (r + tri).max(0.0);
+                    g = (g + tri).max(0.0);
+                    b = (b + tri).max(0.0);
+                }
+
+                let res = Rgba32F::new(
+                    sanitize_f32(r, clean.r),
+                    sanitize_f32(g, clean.g),
+                    sanitize_f32(b, clean.b),
+                    clean.a,
+                );
+                *o = if mix >= 1.0 - 1e-6 {
+                    res
+                } else {
+                    clean.lerp(res, mix)
+                };
+            }
+        })
+    }
+}
+
 /// Returns static descriptors for every plugin in the Continuus suite.
 #[must_use]
 pub fn suite_descriptors() -> Vec<EffectDescriptor> {
@@ -807,6 +1027,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(ColorMatteEffect),
         Box::new(DetailSharpenEffect),
         Box::new(KineticBlurEffect),
+        Box::new(DebandDitherEffect),
     ]
 }
 
@@ -846,6 +1067,13 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(KineticBlurEffect)
     ),
+    (
+        CONTINUUS_DEBAND_DITHER,
+        c"br.com.bulldog.complements.continuus.deband_dither",
+        1,
+        0,
+        || Box::new(DebandDitherEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -862,14 +1090,15 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 5);
+        assert_eq!(ofx_plugin_count(), 6);
         assert!(!ofx_plugin(0).is_null());
         assert!(ofx_plugin(-1).is_null());
         assert!(!ofx_plugin(1).is_null());
         assert!(!ofx_plugin(2).is_null());
         assert!(!ofx_plugin(3).is_null());
         assert!(!ofx_plugin(4).is_null());
-        assert!(ofx_plugin(5).is_null());
+        assert!(!ofx_plugin(5).is_null());
+        assert!(ofx_plugin(6).is_null());
     }
 
     #[test]
@@ -1273,5 +1502,80 @@ mod tests {
             .render(&inputs, &mut out, &spin, &ctx, &mut pool)
             .unwrap();
         assert!(out.get_pixel(24, 19).unwrap().r > 0.05);
+    }
+
+    #[test]
+    fn deband_dither_smooths_shallow_bands_preserves_strong_edges_and_respects_identity() {
+        use bulldog_core::{BackendKind, NeverAbort, RectI};
+
+        assert!(validate_suite(&suite_descriptors()).is_ok());
+        let effect = DebandDitherEffect;
+        let mut id_p = ParamSet::defaults_from(&effect.descriptor().params);
+        assert_eq!(effect.is_identity(&id_p, 0.0), None);
+        id_p.insert("mix", ParamValue::Double(0.0));
+        assert_eq!(effect.is_identity(&id_p, 0.0), Some(IdentityClip::Source));
+
+        // 48x16 image: shallow 0.02 step band at x = 16, sharp 0.60 edge at x = 32.
+        let mut pool = BufferPool::new();
+        let mut src = pool.acquire(48, 16).unwrap();
+        for y in 0..16u32 {
+            for x in 0..48u32 {
+                let v = if x < 16 {
+                    0.20
+                } else if x < 32 {
+                    0.22
+                } else {
+                    0.82
+                };
+                src.set_pixel(x, y, Rgba32F::new(v, v, v, 1.0));
+            }
+        }
+
+        let mut p = ParamSet::defaults_from(&effect.descriptor().params);
+        p.insert("threshold", ParamValue::Double(0.05));
+        p.insert("radius", ParamValue::Double(0.15));
+        p.insert("iterations", ParamValue::Int(4));
+        p.insert("dither", ParamValue::Double(0.0));
+        p.insert("animate_noise", ParamValue::Bool(false));
+
+        let ctx = RenderContext {
+            frame_time: 10.0,
+            render_scale: [1.0, 1.0],
+            bounds: RectI::new(0, 0, 48, 16),
+            rod: RectD::new(0.0, 0.0, 48.0, 16.0),
+            color_space: ColorSpace::Linear,
+            premult: PreMultiplication::UnPreMultiplied,
+            backend: BackendKind::Cpu,
+            abort: &NeverAbort,
+        };
+        let inputs = RenderInputs {
+            source: Some(&src),
+            source_from: None,
+            source_to: None,
+        };
+        let mut out = pool.acquire(1, 1).unwrap();
+        effect
+            .render(&inputs, &mut out, &p, &ctx, &mut pool)
+            .unwrap();
+
+        // Mean step across the shallow banding seam (x=15 -> 16) drops noticeably.
+        let avg_band_step: f32 = (2..14u32)
+            .map(|y| (out.get_pixel(16, y).unwrap().r - out.get_pixel(15, y).unwrap().r).abs())
+            .sum::<f32>()
+            / 12.0;
+        assert!(
+            avg_band_step < 0.015,
+            "shallow band seam should smooth below 0.015: {avg_band_step}"
+        );
+
+        // Strong edge at x=31 -> 32 stays sharp (> 0.55).
+        let avg_sharp_edge: f32 = (2..14u32)
+            .map(|y| (out.get_pixel(32, y).unwrap().r - out.get_pixel(31, y).unwrap().r).abs())
+            .sum::<f32>()
+            / 12.0;
+        assert!(
+            avg_sharp_edge > 0.55,
+            "strong edge should stay crisp: {avg_sharp_edge}"
+        );
     }
 }

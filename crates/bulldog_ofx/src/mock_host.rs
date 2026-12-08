@@ -7,6 +7,14 @@ use core::ffi::{CStr, c_char, c_double, c_int, c_void};
 use core::ptr;
 use std::collections::BTreeMap;
 use std::ffi::CString;
+use std::sync::{Mutex, PoisonError};
+
+/// Global lock serializing `run_mock_lifecycle` calls across parallel test threads.
+///
+/// Exported OpenFX plugins store their active host suite table in a process-wide
+/// static `PluginSlot`, so concurrent mock lifecycles calling `setHost`/`Unload`
+/// on the same plugin would otherwise race with each other.
+static MOCK_HOST_LOCK: Mutex<()> = Mutex::new(());
 
 use bulldog_core::{EffectContext, ParamValue, PixelFormat, PreMultiplication, RectD};
 
@@ -150,6 +158,9 @@ pub unsafe fn run_mock_lifecycle(
     if plugin_ptr.is_null() {
         return None;
     }
+    let _lifecycle_guard = MOCK_HOST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     // SAFETY: Caller provides a valid static `OfxPlugin` pointer from `OfxGetPlugin`.
     let plugin = unsafe { *plugin_ptr };
     let set_host = plugin.set_host?;
@@ -978,4 +989,115 @@ unsafe extern "C" fn mock_param_get_property_set(
         *prop_handle = core::ptr::from_mut(p.props.as_mut()).cast::<c_void>();
     }
     K_OFX_STAT_OK
+}
+
+#[cfg(test)]
+#[allow(unreachable_pub)]
+mod tests {
+    use super::*;
+    use bulldog_core::{
+        BufferPool, CoreResult, EffectDescriptor, EffectPlugin, LinearFrame, ParamSet,
+        RenderContext, RenderInputs,
+    };
+
+    #[derive(Debug, Default)]
+    struct PassthroughTestPlugin;
+
+    impl EffectPlugin for PassthroughTestPlugin {
+        fn descriptor(&self) -> EffectDescriptor {
+            EffectDescriptor {
+                identifier: "br.com.bulldog.complements.test.passthrough".to_owned(),
+                label: "Test Passthrough".to_owned(),
+                grouping: "Bulldog Test".to_owned(),
+                description: "Synthetic plugin for mock host concurrency testing".to_owned(),
+                version_major: 1,
+                version_minor: 0,
+                context: EffectContext::Filter,
+                params: Vec::new(),
+            }
+        }
+
+        fn render(
+            &self,
+            inputs: &RenderInputs<'_>,
+            output: &mut LinearFrame,
+            _params: &ParamSet,
+            _ctx: &RenderContext<'_>,
+            _pool: &mut BufferPool,
+        ) -> CoreResult<()> {
+            if let Some(src) = inputs.source {
+                output.pixels_mut().copy_from_slice(src.pixels());
+            }
+            Ok(())
+        }
+    }
+
+    crate::register_ofx_suite! {
+        (PASSTHROUGH_TEST, c"br.com.bulldog.complements.test.passthrough", 1, 0, || {
+            Box::new(PassthroughTestPlugin)
+        }),
+    }
+
+    #[test]
+    fn concurrent_mock_lifecycles_do_not_race_on_static_plugin_slot() {
+        assert_eq!(ofx_plugin_count(), 1);
+        let plugin_ptr = ofx_plugin(0) as usize;
+        let threads = 8;
+        let iterations = 25;
+        let mut handles = Vec::with_capacity(threads);
+
+        for t in 0..threads {
+            handles.push(std::thread::spawn(move || {
+                for iter in 0..iterations {
+                    let mut clips = BTreeMap::new();
+                    let v = ((t * 17 + iter) % 255) as u8;
+                    clips.insert(
+                        "Source".to_owned(),
+                        MockImageSpec::tightly_packed(
+                            vec![
+                                v, 100, 200, 255, v, 100, 200, 255, v, 100, 200, 255, v, 100, 200,
+                                255,
+                            ],
+                            2,
+                            2,
+                            PixelFormat::Rgba8,
+                            PreMultiplication::UnPreMultiplied,
+                        ),
+                    );
+                    clips.insert(
+                        "Output".to_owned(),
+                        MockImageSpec::tightly_packed(
+                            vec![0u8; 2 * 2 * 4],
+                            2,
+                            2,
+                            PixelFormat::Rgba8,
+                            PreMultiplication::UnPreMultiplied,
+                        ),
+                    );
+                    let req = MockLifecycleRequest {
+                        context: EffectContext::Filter,
+                        time: iter as f64,
+                        clips,
+                        param_overrides: BTreeMap::new(),
+                        aborted: false,
+                    };
+                    // SAFETY: `plugin_ptr` points to the static `OfxPlugin` from `ofx_plugin(0)`.
+                    let report = unsafe { run_mock_lifecycle(plugin_ptr as *const OfxPlugin, req) }
+                        .expect("mock lifecycle must return a report");
+                    assert_eq!(report.load_status, K_OFX_STAT_OK);
+                    assert_eq!(report.describe_status, K_OFX_STAT_OK);
+                    assert_eq!(report.describe_in_context_status, K_OFX_STAT_OK);
+                    assert_eq!(report.create_status, K_OFX_STAT_OK);
+                    assert_eq!(report.render_status, K_OFX_STAT_OK);
+                    assert_eq!(report.destroy_status, K_OFX_STAT_OK);
+                    assert_eq!(report.unload_status, K_OFX_STAT_OK);
+                    assert_eq!(report.output_bytes[0], v);
+                }
+            }));
+        }
+
+        for handle in handles {
+            handle.join().expect("worker thread must not fail");
+        }
+    }
 }

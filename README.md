@@ -32,10 +32,12 @@ Consulte a lista completa de plug-ins implementados, contextos, comportamento de
 
 | Host / Ambiente | Plataforma | Status | Observações |
 | --- | --- | --- | --- |
+| **Neoveg (`--plugin-host serve-ofx`)** | Windows (`x86_64`) | Validado | 69/69 plug-ins nas 9 suítes (Filter, Transition, General multi-clip, String, PushButton e Temporal) |
+| **Neoveg (`--plugin-host probe-ofx` via Docker)** | Linux (`x86_64`) | Validado | Carregamento e sondagem ABI de 69/69 plug-ins nos 9 `.ofx.bundle` via container Docker |
 | **Natron 2.5** | Linux (`x86_64`) | Validado | Carregamento dos 9 `.ofx.bundle` e renderização validados em host real |
 | **Mock Host OpenFX 1.4 (`bulldog_ofx`)** | Windows (`x86_64`) & Linux (`x86_64`) | CI contínua | Ciclo de vida C ABI completo, entradas hostis, strides negativos e `OfxAbort` |
 | **DaVinci Resolve** | Windows / Linux | Planejado | Validação de premult, RoD/RoI, transições e UI de `Point2D`/`Rgba` |
-| **VEGAS Pro / Neoveg** | Windows | Planejado | Validação dos 9 `.ofx.bundle`, desempenho de playback e scrub rápido |
+| **VEGAS Pro** | Windows | Planejado | Validação dos 9 `.ofx.bundle`, desempenho de playback e scrub rápido |
 | **Natron 2.5** | Windows | Planejado | Validação de empacotamento nativo Windows |
 | **macOS Universal (`arm64` + `x86_64`)** | macOS | Pausado | Build pausado na CI até disponibilidade de validação em host real macOS |
 
@@ -59,6 +61,10 @@ cargo run -p bulldog_packager -- package --profile release --out-dir dist
 
 # Benchmark opcional CPU vs GPU (1080p e 4K)
 cargo run --release -p bulldog_gpu --example bench_4k
+
+# Validação OpenFX contra o host real Neoveg (Docker Linux e/ou executável Windows)
+python3 scripts/test-neoveg-ofx.py --docker
+python3 scripts/test-neoveg-ofx.py --host-exe <caminho/para/neoveg.exe> --dist-dir dist
 ```
 
 ### Instalação em Hosts OpenFX

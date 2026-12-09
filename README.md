@@ -10,20 +10,20 @@ Coleção open-source de plug-ins nativos **OpenFX (OFX 1.4)** de efeitos visuai
 - **Desempenho em Qualquer Hardware:** Paralelismo seguro por linhas com `rayon`, pool de buffers reutilizáveis por instância, cancelamento cooperativo (`OfxAbort`) e backend GPU opcional `bulldog_gpu` (`wgpu`/WGSL) com fallback automático obrigatório em CPU.
 - **Um `.ofx.bundle` por Suíte:** Identificadores OpenFX sob o namespace `br.com.bulldog.complements.*`.
 
-## Suítes da Coleção (144 Plug-ins OpenFX 1.4)
+## Suítes da Coleção (148 Plug-ins OpenFX 1.4)
 
-A coleção conta atualmente com **144 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
+A coleção conta atualmente com **148 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
 
 | Suíte | Crate | Bundle OpenFX | Plug-ins | Domínio |
 | --- | --- | --- | :-: | --- |
-| **Continuus** | `continuus` | `BulldogContinuus.ofx.bundle` | 20 | Acabamento, supressão de spill, pintura Kuwahara, desfoque por canal, mediana, difference matte, estilização, distorção, restauração, efeitos temporais, refinamento de matte e compositing multiuso |
-| **Sapphirus** | `sapphirus` | `BulldogSapphirus.ofx.bundle` | 18 | Óptica de precisão, distorção térmica (*heat haze*), trilhas neon paramétricas, holofote 2.5D, solarização, streaks anamórficos, split diopter, glows HDR, bokeh poligonal, difusão mist, light sweep, pixel sort, lens flares e aberração cromática |
+| **Continuus** | `continuus` | `BulldogContinuus.ofx.bundle` | 21 | Acabamento, remoção temporal de flash, supressão de spill, pintura Kuwahara, desfoque por canal, mediana, difference matte, estilização, distorção, restauração, efeitos temporais, refinamento de matte e compositing multiuso |
+| **Sapphirus** | `sapphirus` | `BulldogSapphirus.ofx.bundle` | 19 | Óptica de precisão, acabamento metálico/cromado, distorção térmica (*heat haze*), trilhas neon paramétricas, holofote 2.5D, solarização, streaks anamórficos, split diopter, glows HDR, bokeh poligonal, difusão mist, light sweep, pixel sort, lens flares e aberração cromática |
 | **Dulcia Nitentia** | `dulcia_nitentia` | `BulldogDulciaNitentia.ofx.bundle` | 17 | Color grading, perfis fotoquímicos, mixer RGB 3×3, janela de película 8/16/35mm, broadcast safe, separação quente/frio, LUTs `.cube`, denoise temporal, curvas tonais, halation, vinhetas e grão |
-| **Caeruleus Nebulosus** | `caeruleus_nebulosus` | `BulldogCaeruleusNebulosus.ofx.bundle` | 19 | Utilitários de produção, contador/telemetria HUD, ajuste rápido, reflexo de piso, callout animado, transformação cinética, lower-third, gradientes, máscara de privacidade, guias broadcast, grade mosaico, mattes, split-screen, títulos e PiP |
+| **Caeruleus Nebulosus** | `caeruleus_nebulosus` | `BulldogCaeruleusNebulosus.ofx.bundle` | 20 | Utilitários de produção, escopos de vídeo (Histograma/Waveform/Parade), contador/telemetria HUD, ajuste rápido, reflexo de piso, callout animado, transformação cinética, lower-third, gradientes, máscara de privacidade, guias broadcast, grade mosaico, mattes, split-screen, títulos e PiP |
 | **3D Transitions** | `transitions_3d` | `BulldogTransitions3d.ofx.bundle` | 10 | Transições espaciais e geométricas 3D em perspectiva (`OfxImageEffectContextTransition`) |
 | **TrackerMan** | `tracker_man` | `BulldogTrackerMan.ofx.bundle` | 10 | Rastreamento planar temporal (IC-LK), estabilizador temporal de câmera, remoção de fios (`wire_erase`), clone/spot healing (`clone_patch`), garbage matte poligonal de 8 pontos (`poly_matte`), *corner pin*, *clean plate* e deformação de malha |
 | **Glass Brokers** | `glass_brokers` | `BulldogGlassBrokers.ofx.bundle` | 11 | Facetas 3D, deslocamento cromático espectral, zoom refrativo cristalino, vidro fosco, extrusão 2.5D, warp polar, fraturas, refração e transições geométricas estilizadas |
-| **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | 27 | Estilização retrô/analógica (film burn contínuo, fita magnética, película gasta, papel stop-motion, corrupção de codec, CRT, holograma, halftone, glitch), linhas de ação, HUDs, motion graphics e transições cinematográficas/editoriais |
+| **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | 28 | Estilização retrô/analógica (hachura a lápis/carvão, film burn contínuo, fita magnética, película gasta, papel stop-motion, corrupção de codec, CRT, holograma, halftone, glitch), linhas de ação, HUDs, motion graphics e transições cinematográficas/editoriais |
 | **Particulae Legales** | `particulae_legales` | `BulldogParticulaeLegales.ofx.bundle` | 12 | Sistemas determinísticos de partículas e malhas 3D procedurais (terreno/topografia 3D, brasas, fumaça, faíscas com colisão/ricochete, bokeh, névoa 2.5D, constelações, cáusticas, malha 3D e ondas luminosas) |
 
 Consulte a lista completa de plug-ins implementados, contextos, comportamento de RoD/RoI, `IsIdentity` e identificadores OpenFX em [`CATALOG.md`](CATALOG.md).

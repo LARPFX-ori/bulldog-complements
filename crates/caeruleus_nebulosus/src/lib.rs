@@ -22,6 +22,7 @@ pub mod quick_fix;
 pub mod safe_guides;
 pub mod split_layout;
 pub mod text_title;
+pub mod video_scopes;
 pub use callout_tag::{CALLOUT_TAG_ID, CalloutTagEffect};
 pub use data_counter::{DATA_COUNTER_ID, DataCounterEffect};
 pub use gradient_ramp::{GRADIENT_RAMP_ID, GradientRampEffect};
@@ -34,6 +35,7 @@ pub use quick_fix::{QUICK_FIX_ID, QuickFixEffect};
 pub use safe_guides::{SAFE_GUIDES_ID, SafeGuidesEffect};
 pub use split_layout::{SPLIT_LAYOUT_ID, SplitLayoutEffect};
 pub use text_title::{TEXT_TITLE_ID, TextTitleEffect};
+pub use video_scopes::{VIDEO_SCOPES_ID, VideoScopesEffect};
 
 use core::f32::consts::{PI, TAU};
 
@@ -1673,6 +1675,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(MirrorReflectEffect),
         Box::new(CalloutTagEffect),
         Box::new(DataCounterEffect),
+        Box::new(VideoScopesEffect),
     ]
 }
 
@@ -1809,6 +1812,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(DataCounterEffect)
+    ),
+    (
+        CAERULEUS_VIDEO_SCOPES,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.video_scopes",
+        1,
+        0,
+        || Box::new(VideoScopesEffect)
     ),
 );
 

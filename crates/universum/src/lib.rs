@@ -24,6 +24,7 @@ pub mod lens_zoom_cut;
 pub mod mosaic_cut;
 pub mod paper_rip;
 pub mod paper_texture;
+pub mod pencil_hatch;
 pub mod speed_lines;
 pub mod strobe_cut;
 pub mod tape_decay;
@@ -41,6 +42,7 @@ pub use lens_zoom_cut::{LENS_ZOOM_CUT_ID, LensZoomCutTransition};
 pub use mosaic_cut::{MOSAIC_CUT_ID, MosaicCutTransition};
 pub use paper_rip::{PAPER_RIP_ID, PaperRipTransition};
 pub use paper_texture::{PAPER_TEXTURE_ID, PaperTextureEffect};
+pub use pencil_hatch::{PENCIL_HATCH_ID, PencilHatchEffect};
 pub use speed_lines::{SPEED_LINES_ID, SpeedLinesEffect};
 pub use strobe_cut::{STROBE_CUT_ID, StrobeCutTransition};
 pub use tape_decay::{TAPE_DECAY_ID, TapeDecayEffect};
@@ -2456,6 +2458,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(CodecCorruptEffect),
         Box::new(SpeedLinesEffect),
         Box::new(FilmBurnOverlayEffect),
+        Box::new(PencilHatchEffect),
     ]
 }
 
@@ -2648,6 +2651,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(FilmBurnOverlayEffect)
+    ),
+    (
+        UNIVERSUM_PENCIL_HATCH,
+        c"br.com.bulldog.complements.universum.pencil_hatch",
+        1,
+        0,
+        || Box::new(PencilHatchEffect)
     ),
 );
 

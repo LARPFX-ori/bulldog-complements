@@ -12,12 +12,16 @@
 
 pub mod gradient_ramp;
 pub mod grid_mosaic;
+pub mod kinetic_transform;
+pub mod lower_third;
 pub mod privacy_mask;
 pub mod safe_guides;
 pub mod split_layout;
 pub mod text_title;
 pub use gradient_ramp::{GRADIENT_RAMP_ID, GradientRampEffect};
 pub use grid_mosaic::{GRID_MOSAIC_ID, GridMosaicEffect};
+pub use kinetic_transform::{KINETIC_TRANSFORM_ID, KineticTransformEffect};
+pub use lower_third::{LOWER_THIRD_ID, LowerThirdEffect};
 pub use privacy_mask::{PRIVACY_MASK_ID, PrivacyMaskEffect};
 pub use safe_guides::{SAFE_GUIDES_ID, SafeGuidesEffect};
 pub use split_layout::{SPLIT_LAYOUT_ID, SplitLayoutEffect};
@@ -1655,6 +1659,8 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(PrivacyMaskEffect),
         Box::new(SafeGuidesEffect),
         Box::new(GridMosaicEffect),
+        Box::new(KineticTransformEffect),
+        Box::new(LowerThirdEffect),
     ]
 }
 
@@ -1749,6 +1755,20 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(GridMosaicEffect)
+    ),
+    (
+        CAERULEUS_KINETIC_TRANSFORM,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.kinetic_transform",
+        1,
+        0,
+        || Box::new(KineticTransformEffect)
+    ),
+    (
+        CAERULEUS_LOWER_THIRD,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.lower_third",
+        1,
+        0,
+        || Box::new(LowerThirdEffect)
     ),
 );
 

@@ -13,10 +13,14 @@
 pub mod constellation_net;
 pub mod dust_motes;
 pub mod fog_layer;
+pub mod particle_matrix;
+pub mod ribbon_wave;
 pub mod water_caustics;
 pub use constellation_net::{CONSTELLATION_NET_ID, ConstellationNetEffect};
 pub use dust_motes::{DUST_MOTES_ID, DustMotesEffect};
 pub use fog_layer::{FOG_LAYER_ID, FogLayerEffect};
+pub use particle_matrix::{PARTICLE_MATRIX_ID, ParticleMatrixEffect};
+pub use ribbon_wave::{RIBBON_WAVE_ID, RibbonWaveEffect};
 pub use water_caustics::{WATER_CAUSTICS_ID, WaterCausticsEffect};
 
 use core::f32::consts::TAU;
@@ -1182,6 +1186,8 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(FogLayerEffect),
         Box::new(ConstellationNetEffect),
         Box::new(WaterCausticsEffect),
+        Box::new(ParticleMatrixEffect),
+        Box::new(RibbonWaveEffect),
     ]
 }
 
@@ -1241,6 +1247,20 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(WaterCausticsEffect)
+    ),
+    (
+        PARTICULAE_PARTICLE_MATRIX,
+        c"br.com.bulldog.complements.particulae_legales.particle_matrix",
+        1,
+        0,
+        || Box::new(ParticleMatrixEffect)
+    ),
+    (
+        PARTICULAE_RIBBON_WAVE,
+        c"br.com.bulldog.complements.particulae_legales.ribbon_wave",
+        1,
+        0,
+        || Box::new(RibbonWaveEffect)
     ),
 );
 

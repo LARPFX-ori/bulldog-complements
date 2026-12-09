@@ -1,7 +1,7 @@
 //! **Bulldog Studio** — Native Rust companion desktop studio for **Bulldog Complements**.
 //!
 //! Provides Level 2 UX evolution:
-//! - Multi-effect Looks & Compositing stack builder across all 152 OpenFX plugins;
+//! - Multi-effect Looks & Compositing stack builder across all 154 OpenFX plugins;
 //! - Interactive vector viewport handles (`OverlaySession`) for rotoscoping, corner pinning,
 //!   wire erasure, travel routes, and broadcast callouts;
 //! - Live Before/After split comparison, timeline playback, and built-in `video_scopes`;
@@ -43,9 +43,9 @@ mod tests {
     }
 
     #[test]
-    fn catalog_loads_all_152_plugins_and_all_workspace_templates() {
+    fn catalog_loads_all_154_plugins_and_all_workspace_templates() {
         let catalog = StudioCatalog::load_all();
-        assert_eq!(catalog.len(), 152);
+        assert_eq!(catalog.len(), 154);
         for &tpl in WorkspaceTemplate::ALL {
             let stack = catalog.build_template(tpl);
             assert!(
@@ -59,7 +59,7 @@ mod tests {
     #[test]
     fn headless_smoke_renders_stack_scopes_and_drags_poly_matte_handle() {
         let summary = StudioAppState::run_headless_smoke().expect("headless smoke");
-        assert!(summary.contains("152 plugins loaded"));
+        assert!(summary.contains("154 plugins loaded"));
     }
 
     #[test]

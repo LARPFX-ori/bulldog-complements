@@ -11,6 +11,7 @@
 )]
 
 pub mod film_burn_cut;
+pub mod film_wear;
 pub mod flash_dissolve;
 pub mod halftone_dots;
 pub mod holo_scan;
@@ -18,6 +19,7 @@ pub mod leak_dissolve;
 pub mod mosaic_cut;
 pub mod tape_decay;
 pub use film_burn_cut::{FILM_BURN_CUT_ID, FilmBurnCutTransition};
+pub use film_wear::{FILM_WEAR_ID, FilmWearEffect};
 pub use flash_dissolve::{FLASH_DISSOLVE_ID, FlashDissolveTransition};
 pub use halftone_dots::{HALFTONE_DOTS_ID, HalftoneDotsEffect};
 pub use holo_scan::{HOLO_SCAN_ID, HoloScanEffect};
@@ -2426,6 +2428,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(LeakDissolveTransition),
         Box::new(HalftoneDotsEffect),
         Box::new(HoloScanEffect),
+        Box::new(FilmWearEffect),
     ]
 }
 
@@ -2548,6 +2551,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(HoloScanEffect)
+    ),
+    (
+        UNIVERSUM_FILM_WEAR,
+        c"br.com.bulldog.complements.universum.film_wear",
+        1,
+        0,
+        || Box::new(FilmWearEffect)
     ),
 );
 

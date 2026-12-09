@@ -12,7 +12,13 @@
 
 use core::f32::consts::{PI, TAU};
 
+pub mod extrude_tiles;
+pub mod frosted_pane;
+pub mod polar_warp;
 pub mod voronoi;
+pub use extrude_tiles::{EXTRUDE_TILES_ID, ExtrudeTilesEffect};
+pub use frosted_pane::{FROSTED_PANE_ID, FrostedPaneEffect};
+pub use polar_warp::{POLAR_WARP_ID, PolarWarpEffect};
 pub use voronoi::{VORONOI_FRACTURE_ID, VoronoiFractureTransition};
 
 use bulldog_core::{
@@ -1016,6 +1022,9 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(VoronoiFractureTransition),
         Box::new(FluidRefractEffect),
         Box::new(PrismFacetsEffect),
+        Box::new(FrostedPaneEffect),
+        Box::new(ExtrudeTilesEffect),
+        Box::new(PolarWarpEffect),
     ]
 }
 
@@ -1061,6 +1070,27 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(PrismFacetsEffect)
+    ),
+    (
+        GLASS_BROKERS_FROSTED_PANE,
+        c"br.com.bulldog.complements.glass_brokers.frosted_pane",
+        1,
+        0,
+        || Box::new(FrostedPaneEffect)
+    ),
+    (
+        GLASS_BROKERS_EXTRUDE_TILES,
+        c"br.com.bulldog.complements.glass_brokers.extrude_tiles",
+        1,
+        0,
+        || Box::new(ExtrudeTilesEffect)
+    ),
+    (
+        GLASS_BROKERS_POLAR_WARP,
+        c"br.com.bulldog.complements.glass_brokers.polar_warp",
+        1,
+        0,
+        || Box::new(PolarWarpEffect)
     ),
 );
 

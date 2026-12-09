@@ -18,6 +18,7 @@ pub mod determinism;
 pub mod dsp;
 pub mod error;
 pub mod image;
+pub mod interact;
 pub mod math;
 pub mod param;
 pub mod plugin;
@@ -30,6 +31,11 @@ pub use color::{ColorSpace, PreMultiplication, Rgba32F};
 pub use determinism::{DeterministicRng, frame_time_to_key, hash_2d, hash_2d_signed, hash_u64};
 pub use error::{CoreError, CoreResult};
 pub use image::{BufferPool, HostImageMut, HostImageRef, LinearFrame, PixelFormat};
+pub use interact::{
+    HandleShape, OverlayDrawCmd, OverlayHandle, OverlayMotionResult, OverlaySegment,
+    OverlaySession, OverlaySpec, canonical_to_norm, norm_to_canonical, pixel_radius_to_uv,
+    resolve_point_param, subdivide_dashed_segment, unit_ring_points,
+};
 pub use math::{
     MAX_ALLOCATION_PIXELS, MAX_FRAME_DIMENSION, RectD, RectI, normalized_radius_to_pixels,
     safe_clamp_f32, safe_clamp_f64, safe_div_f32, safe_div_f64, safe_f32_to_i32, safe_f32_to_u8,

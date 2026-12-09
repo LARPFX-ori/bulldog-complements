@@ -26,9 +26,10 @@ pub use surface_stabilize::{SURFACE_STABILIZE_ID, SurfaceStabilizeEffect};
 pub use wire_erase::{WIRE_ERASE_ID, WireEraseEffect};
 
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f32,
+    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
+    IdentityClip, LinearFrame, OverlayHandle, OverlaySegment, OverlaySpec, ParamDescriptor,
+    ParamSet, RenderContext, RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32,
+    safe_div_f32, sanitize_f32,
 };
 
 /// OpenFX identifier for the TrackerMan Planar Transform effect.
@@ -558,6 +559,27 @@ impl EffectPlugin for CornerInsertEffect {
         }
     }
 
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        let col = [0.15, 0.90, 1.0, 1.0];
+        Some(OverlaySpec::polygon(
+            vec![
+                OverlayHandle::new("bottom_left", "Bottom Left")
+                    .with_color(col)
+                    .with_shape(HandleShape::Square),
+                OverlayHandle::new("bottom_right", "Bottom Right")
+                    .with_color(col)
+                    .with_shape(HandleShape::Square),
+                OverlayHandle::new("top_right", "Top Right")
+                    .with_color(col)
+                    .with_shape(HandleShape::Square),
+                OverlayHandle::new("top_left", "Top Left")
+                    .with_color(col)
+                    .with_shape(HandleShape::Square),
+            ],
+            col,
+        ))
+    }
+
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
         Self::corners_are_identity(params).then_some(IdentityClip::Source)
     }
@@ -820,6 +842,46 @@ impl EffectPlugin for MeshWarpEffect {
             context: EffectContext::Filter,
             params,
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        let col = [0.35, 0.85, 1.0, 1.0];
+        let handles = MESH_POINT_SPECS
+            .iter()
+            .map(|&(name, label, _)| {
+                OverlayHandle::new(name, label)
+                    .with_color(col)
+                    .with_shape(HandleShape::Circle)
+            })
+            .collect();
+        let grid_edges: [(usize, usize); 12] = [
+            (0, 1),
+            (1, 2),
+            (3, 4),
+            (4, 5),
+            (6, 7),
+            (7, 8),
+            (0, 3),
+            (3, 6),
+            (1, 4),
+            (4, 7),
+            (2, 5),
+            (5, 8),
+        ];
+        let segments = grid_edges
+            .iter()
+            .map(|&(a, b)| OverlaySegment {
+                from_handle: a,
+                to_handle: b,
+                color: [0.35, 0.85, 1.0, 0.8],
+                dashed: false,
+            })
+            .collect();
+        Some(OverlaySpec {
+            handles,
+            segments,
+            closed_loop: false,
+        })
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

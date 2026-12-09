@@ -5,9 +5,9 @@
 //! and optional luminance-gradient specular surface relief.
 
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
+    IdentityClip, LinearFrame, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
+    RenderContext, RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32, safe_div_f32,
 };
 
 /// OpenFX identifier for the Sapphirus Spotlight Beam 2.5D lighting effect.
@@ -101,6 +101,19 @@ impl EffectPlugin for SpotlightBeamEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::segment(
+            OverlayHandle::new("source_pos", "Light Source")
+                .with_color([1.0, 0.84, 0.25, 1.0])
+                .with_shape(HandleShape::Diamond),
+            OverlayHandle::new("target_pos", "Light Target")
+                .with_color([0.20, 0.92, 1.0, 1.0])
+                .with_shape(HandleShape::Crosshair),
+            [1.0, 0.88, 0.40, 0.85],
+            true,
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

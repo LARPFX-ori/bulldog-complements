@@ -5,9 +5,9 @@
 //! complete with visited stop pins and an animated head beacon marker.
 
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
+    IdentityClip, LinearFrame, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
+    RenderContext, RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32, safe_div_f32,
 };
 
 /// OpenFX identifier for the Caeruleus Nebulosus Route Trace overlay.
@@ -203,6 +203,22 @@ impl EffectPlugin for RouteTraceEffect {
             context: EffectContext::Filter,
             params,
         }
+    }
+
+    fn overlay_spec(&self, params: &ParamSet) -> Option<OverlaySpec> {
+        let wp_count = params.get_int("waypoint_count", 4, 2, MAX_WAYPOINTS as i32) as usize;
+        let col = [1.0, 0.42, 0.16, 1.0];
+        let handles = WP_NAMES
+            .iter()
+            .zip(WP_LABELS.iter())
+            .take(wp_count)
+            .map(|(&name, &label)| {
+                OverlayHandle::new(name, label)
+                    .with_color(col)
+                    .with_shape(HandleShape::Circle)
+            })
+            .collect();
+        Some(OverlaySpec::polyline(handles, col, true))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

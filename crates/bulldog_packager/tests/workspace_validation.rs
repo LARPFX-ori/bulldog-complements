@@ -431,3 +431,69 @@ fn every_exported_ofx_plugin_completes_full_c_abi_lifecycle() {
         assert_eq!(report.released_images, expected_released);
     }
 }
+
+#[test]
+fn flagship_spatial_plugins_support_ofx_overlay_interact_drag() {
+    use bulldog_ofx::mock_host::run_mock_interact_drag;
+
+    // Verify Poly Matte (index 9 in tracker_man) drags `v1` from [0.2, 0.2] to [0.35, 0.45].
+    let poly_ptr = tracker_man::ofx_plugin(9);
+    assert!(!poly_ptr.is_null());
+    // SAFETY: `poly_ptr` is a static exported `OfxPlugin` from `tracker_man`.
+    let poly_report = unsafe {
+        run_mock_interact_drag(
+            poly_ptr,
+            EffectContext::Filter,
+            [200, 200],
+            [40.0, 40.0],
+            [70.0, 90.0],
+            "v1",
+        )
+    }
+    .unwrap();
+    assert!(poly_report.has_overlay_interact);
+    assert_eq!(poly_report.slave_params, vec!["v1", "v2", "v3", "v4"]);
+    assert_eq!(poly_report.pen_down_status, K_OFX_STAT_OK);
+    assert_eq!(poly_report.pen_motion_status, K_OFX_STAT_OK);
+    assert_eq!(poly_report.draw_status, K_OFX_STAT_OK);
+    let updated = poly_report.updated_point.unwrap();
+    assert!((updated[0] - 0.35).abs() < 1e-6);
+    assert!((updated[1] - 0.45).abs() < 1e-6);
+
+    // Every plugin across all 9 suites with an overlay_spec must reference valid Point2D params.
+    let mut overlay_plugin_count = 0usize;
+    for plugin in all_plugins() {
+        let desc = plugin.descriptor();
+        let defaults = ParamSet::defaults_from(&desc.params);
+        if let Some(spec) = plugin.overlay_spec(&defaults) {
+            overlay_plugin_count += 1;
+            assert!(!spec.handles.is_empty());
+            for handle in &spec.handles {
+                let param = desc
+                    .params
+                    .iter()
+                    .find(|p| p.name == handle.param_name)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "plugin {} overlay handle references unknown param {}",
+                            desc.identifier, handle.param_name
+                        )
+                    });
+                assert!(
+                    matches!(param.kind, bulldog_core::ParamKind::Point2D { .. }),
+                    "plugin {} overlay handle {} must bind to Point2D",
+                    desc.identifier,
+                    handle.param_name
+                );
+            }
+            for seg in &spec.segments {
+                assert!(seg.from_handle < spec.handles.len());
+                assert!(seg.to_handle < spec.handles.len());
+            }
+        }
+    }
+    assert!(
+        overlay_plugin_count >= 25,
+        "expected wide viewport handle coverage across suites, got {overlay_plugin_count}"
+    );
+}

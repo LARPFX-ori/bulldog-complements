@@ -5,9 +5,9 @@
 //! expansion/choke, smooth feathering, inversion, and matte preview overlays.
 
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
+    IdentityClip, LinearFrame, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
+    RenderContext, RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32, safe_div_f32,
 };
 
 /// OpenFX identifier for the TrackerMan Poly Matte effect.
@@ -173,6 +173,21 @@ impl EffectPlugin for PolyMatteEffect {
             context: EffectContext::Filter,
             params,
         }
+    }
+
+    fn overlay_spec(&self, params: &ParamSet) -> Option<OverlaySpec> {
+        let count = params.get_int("vertex_count", 4, 3, MAX_VERTICES as i32) as usize;
+        let handles = VERTEX_NAMES
+            .iter()
+            .zip(VERTEX_LABELS.iter())
+            .take(count)
+            .map(|(&name, &label)| {
+                OverlayHandle::new(name, label)
+                    .with_color([0.12, 0.92, 1.0, 1.0])
+                    .with_shape(HandleShape::Square)
+            })
+            .collect();
+        Some(OverlaySpec::polygon(handles, [0.12, 0.92, 1.0, 0.95]))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

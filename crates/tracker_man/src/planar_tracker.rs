@@ -4,8 +4,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bulldog_core::{
     AuxClipDescriptor, BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor,
-    EffectPlugin, IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RenderContext,
-    RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    EffectPlugin, HandleShape, IdentityClip, LinearFrame, OverlayHandle, OverlaySpec,
+    ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F, render_rows_parallel,
+    safe_clamp_f32, safe_div_f32,
 };
 
 use crate::Homography;
@@ -404,6 +405,27 @@ impl EffectPlugin for PlanarTrackerEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        let col = [0.20, 0.95, 0.55, 1.0];
+        Some(OverlaySpec::polygon(
+            vec![
+                OverlayHandle::new("ref_bl", "Bottom Left")
+                    .with_color(col)
+                    .with_shape(HandleShape::Square),
+                OverlayHandle::new("ref_br", "Bottom Right")
+                    .with_color(col)
+                    .with_shape(HandleShape::Square),
+                OverlayHandle::new("ref_tr", "Top Right")
+                    .with_color(col)
+                    .with_shape(HandleShape::Square),
+                OverlayHandle::new("ref_tl", "Top Left")
+                    .with_color(col)
+                    .with_shape(HandleShape::Square),
+            ],
+            col,
+        ))
     }
 
     fn aux_clips(&self) -> Vec<AuxClipDescriptor> {

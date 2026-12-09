@@ -26,20 +26,26 @@ use crate::abi::{
     K_OFX_IMAGE_EFFECT_ACTION_GET_ROI, K_OFX_IMAGE_EFFECT_ACTION_IS_IDENTITY,
     K_OFX_IMAGE_EFFECT_ACTION_RENDER, K_OFX_IMAGE_EFFECT_CONTEXT_FILTER,
     K_OFX_IMAGE_EFFECT_CONTEXT_GENERAL, K_OFX_IMAGE_EFFECT_CONTEXT_GENERATOR,
-    K_OFX_IMAGE_EFFECT_CONTEXT_TRANSITION, K_OFX_IMAGE_EFFECT_PROP_CONTEXT,
-    K_OFX_IMAGE_EFFECT_PROP_FRAME_RANGE_SOURCE, K_OFX_IMAGE_EFFECT_PROP_PIXEL_DEPTH,
-    K_OFX_IMAGE_EFFECT_PROP_PREMULTIPLICATION, K_OFX_IMAGE_EFFECT_PROP_REGION_OF_DEFINITION,
-    K_OFX_IMAGE_EFFECT_PROP_REGION_OF_INTEREST, K_OFX_IMAGE_EFFECT_PROP_RENDER_SCALE,
-    K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE, K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_FROM,
-    K_OFX_IMAGE_EFFECT_SUITE, K_OFX_IMAGE_OPAQUE, K_OFX_IMAGE_PREMULTIPLIED,
-    K_OFX_IMAGE_PROP_BOUNDS, K_OFX_IMAGE_PROP_DATA, K_OFX_IMAGE_PROP_ROW_BYTES,
-    K_OFX_IMAGE_UNPREMULTIPLIED, K_OFX_PARAM_PROP_DEFAULT, K_OFX_PARAMETER_SUITE, K_OFX_PROP_NAME,
-    K_OFX_PROP_TIME, K_OFX_PROPERTY_SUITE, K_OFX_STAT_ERR_BAD_HANDLE, K_OFX_STAT_ERR_BAD_INDEX,
+    K_OFX_IMAGE_EFFECT_CONTEXT_TRANSITION, K_OFX_IMAGE_EFFECT_PLUGIN_PROP_OVERLAY_INTERACT_V1,
+    K_OFX_IMAGE_EFFECT_PROP_CONTEXT, K_OFX_IMAGE_EFFECT_PROP_FRAME_RANGE_SOURCE,
+    K_OFX_IMAGE_EFFECT_PROP_PIXEL_DEPTH, K_OFX_IMAGE_EFFECT_PROP_PREMULTIPLICATION,
+    K_OFX_IMAGE_EFFECT_PROP_REGION_OF_DEFINITION, K_OFX_IMAGE_EFFECT_PROP_REGION_OF_INTEREST,
+    K_OFX_IMAGE_EFFECT_PROP_RENDER_SCALE, K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE,
+    K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_FROM, K_OFX_IMAGE_EFFECT_SUITE, K_OFX_IMAGE_OPAQUE,
+    K_OFX_IMAGE_PREMULTIPLIED, K_OFX_IMAGE_PROP_BOUNDS, K_OFX_IMAGE_PROP_DATA,
+    K_OFX_IMAGE_PROP_ROW_BYTES, K_OFX_IMAGE_UNPREMULTIPLIED, K_OFX_INTERACT_ACTION_DRAW,
+    K_OFX_INTERACT_ACTION_LOSE_FOCUS, K_OFX_INTERACT_ACTION_PEN_DOWN,
+    K_OFX_INTERACT_ACTION_PEN_MOTION, K_OFX_INTERACT_ACTION_PEN_UP,
+    K_OFX_INTERACT_PROP_PEN_POSITION, K_OFX_INTERACT_PROP_PIXEL_SCALE,
+    K_OFX_INTERACT_PROP_SLAVE_TO_PARAM, K_OFX_INTERACT_SUITE, K_OFX_PARAM_PROP_DEFAULT,
+    K_OFX_PARAMETER_SUITE, K_OFX_PROP_EFFECT_INSTANCE, K_OFX_PROP_NAME, K_OFX_PROP_TIME,
+    K_OFX_PROPERTY_SUITE, K_OFX_STAT_ERR_BAD_HANDLE, K_OFX_STAT_ERR_BAD_INDEX,
     K_OFX_STAT_ERR_UNKNOWN, K_OFX_STAT_FAILED, K_OFX_STAT_OK, OfxHost, OfxImageClipHandle,
-    OfxImageEffectHandle, OfxImageEffectSuiteV1, OfxParamHandle, OfxParamSetHandle,
-    OfxParameterSuiteV1, OfxPlugin, OfxPropertySetHandle, OfxPropertySuiteV1, OfxRectD, OfxStatus,
-    OfxTime,
+    OfxImageEffectHandle, OfxImageEffectSuiteV1, OfxInteractHandle, OfxInteractSuiteV1,
+    OfxParamHandle, OfxParamSetHandle, OfxParameterSuiteV1, OfxPlugin, OfxPropertySetHandle,
+    OfxPropertySuiteV1, OfxRectD, OfxStatus, OfxTime,
 };
+use crate::dispatch::InteractEntryPoint;
 
 #[derive(Default)]
 struct MockPropertySet {
@@ -77,6 +83,305 @@ struct MockEffectState {
     clips: BTreeMap<String, Box<MockClip>>,
     aborted: bool,
     released_images: usize,
+}
+
+struct MockInteractState {
+    props: Box<MockPropertySet>,
+    redraw_count: usize,
+}
+
+/// Result returned by [`run_mock_interact_drag`].
+#[derive(Debug, Clone)]
+pub struct MockInteractReport {
+    pub has_overlay_interact: bool,
+    pub slave_params: Vec<String>,
+    pub describe_status: OfxStatus,
+    pub create_status: OfxStatus,
+    pub pen_down_status: OfxStatus,
+    pub pen_motion_status: OfxStatus,
+    pub pen_up_status: OfxStatus,
+    pub draw_status: OfxStatus,
+    pub destroy_status: OfxStatus,
+    pub redraw_count: usize,
+    pub updated_point: Option<[f64; 2]>,
+}
+
+/// Exercises an exported plugin's OpenFX 1.4 `OfxInteractSuiteV1` overlay lifecycle:
+/// `Describe` -> `CreateInstance` -> `PenDown(start)` -> `PenMotion(end)` -> `Draw` ->
+/// `PenUp` -> `LoseFocus` -> `DestroyInstance`, returning the updated `Point2D` parameter value.
+///
+/// # Safety
+/// `plugin_ptr` must be a valid pointer returned by `OfxGetPlugin`.
+pub unsafe fn run_mock_interact_drag(
+    plugin_ptr: *const OfxPlugin,
+    context: EffectContext,
+    frame_size: [u32; 2],
+    start_canonical: [f64; 2],
+    end_canonical: [f64; 2],
+    target_param: &str,
+) -> Option<MockInteractReport> {
+    if plugin_ptr.is_null() {
+        return None;
+    }
+    let _guard = MOCK_HOST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: Caller provides a valid static `OfxPlugin` pointer.
+    let plugin = unsafe { *plugin_ptr };
+    let set_host = plugin.set_host?;
+    let main_entry = plugin.main_entry?;
+
+    let mut host_props = Box::new(MockPropertySet::default());
+    let mut ofx_host = OfxHost {
+        host: core::ptr::from_mut(host_props.as_mut()).cast::<c_void>(),
+        fetch_suite: Some(mock_fetch_suite),
+    };
+    // SAFETY: `ofx_host` stays pinned on stack throughout this call.
+    unsafe { set_host(&mut ofx_host) };
+
+    let mut state = Box::new(MockEffectState {
+        props: Box::new(MockPropertySet::default()),
+        params: BTreeMap::new(),
+        clips: BTreeMap::new(),
+        aborted: false,
+        released_images: 0,
+    });
+    let state_ptr = core::ptr::from_mut(state.as_mut()).cast::<c_void>();
+
+    let call_main = |action: &str,
+                     handle: *const c_void,
+                     in_args: OfxPropertySetHandle,
+                     out_args: OfxPropertySetHandle|
+     -> OfxStatus {
+        let Ok(c_action) = CString::new(action) else {
+            return K_OFX_STAT_FAILED;
+        };
+        // SAFETY: Valid action string and host-owned handles.
+        unsafe { main_entry(c_action.as_ptr(), handle, in_args, out_args) }
+    };
+
+    let _ = call_main(
+        K_OFX_ACTION_LOAD,
+        ptr::null(),
+        ptr::null_mut(),
+        ptr::null_mut(),
+    );
+    let _ = call_main(
+        K_OFX_ACTION_DESCRIBE,
+        state_ptr,
+        ptr::null_mut(),
+        ptr::null_mut(),
+    );
+
+    let interact_key = K_OFX_IMAGE_EFFECT_PLUGIN_PROP_OVERLAY_INTERACT_V1
+        .to_str()
+        .unwrap_or("")
+        .to_owned();
+    let interact_ptr = state
+        .props
+        .ptrs
+        .get(&(interact_key, 0))
+        .copied()
+        .unwrap_or(ptr::null_mut());
+
+    let mut ctx_in = Box::new(MockPropertySet::default());
+    let ctx_cstr = match context {
+        EffectContext::Filter => K_OFX_IMAGE_EFFECT_CONTEXT_FILTER,
+        EffectContext::Transition => K_OFX_IMAGE_EFFECT_CONTEXT_TRANSITION,
+        EffectContext::Generator => K_OFX_IMAGE_EFFECT_CONTEXT_GENERATOR,
+        EffectContext::General => K_OFX_IMAGE_EFFECT_CONTEXT_GENERAL,
+    };
+    ctx_in.strings.insert(
+        (
+            K_OFX_IMAGE_EFFECT_PROP_CONTEXT
+                .to_str()
+                .unwrap_or("")
+                .to_owned(),
+            0,
+        ),
+        ctx_cstr.to_owned(),
+    );
+    let _ = call_main(
+        K_OFX_IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT,
+        state_ptr,
+        core::ptr::from_mut(ctx_in.as_mut()).cast::<c_void>(),
+        ptr::null_mut(),
+    );
+    let _ = call_main(
+        K_OFX_ACTION_CREATE_INSTANCE,
+        state_ptr,
+        ptr::null_mut(),
+        ptr::null_mut(),
+    );
+
+    // Attach source clip with requested canonical frame size so RoD resolves accurately.
+    let w = frame_size[0].max(1);
+    let h = frame_size[1].max(1);
+    if let Some(src_clip) = state.clips.get_mut("Source") {
+        let spec = MockImageSpec::tightly_packed(
+            vec![0u8; (w as usize) * (h as usize) * 4],
+            w,
+            h,
+            PixelFormat::Rgba8,
+            PreMultiplication::UnPreMultiplied,
+        );
+        src_clip.image = Some(MockClipImage {
+            data: spec.data,
+            width: spec.width,
+            height: spec.height,
+            row_bytes: spec.row_bytes,
+            base_offset: spec.base_offset,
+            format: spec.format,
+            premult: spec.premult,
+            origin: spec.origin,
+            props: Box::new(MockPropertySet::default()),
+        });
+    }
+
+    if interact_ptr.is_null() {
+        let _ = call_main(
+            K_OFX_ACTION_DESTROY_INSTANCE,
+            state_ptr,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        let _ = call_main(
+            K_OFX_ACTION_UNLOAD,
+            ptr::null(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        return Some(MockInteractReport {
+            has_overlay_interact: false,
+            slave_params: Vec::new(),
+            describe_status: K_OFX_STAT_OK,
+            create_status: K_OFX_STAT_OK,
+            pen_down_status: K_OFX_STAT_OK,
+            pen_motion_status: K_OFX_STAT_OK,
+            pen_up_status: K_OFX_STAT_OK,
+            draw_status: K_OFX_STAT_OK,
+            destroy_status: K_OFX_STAT_OK,
+            redraw_count: 0,
+            updated_point: None,
+        });
+    }
+
+    // SAFETY: `interact_ptr` was written by `on_describe` from a valid `InteractEntryPoint`.
+    let interact_entry: InteractEntryPoint =
+        unsafe { core::mem::transmute::<*mut c_void, InteractEntryPoint>(interact_ptr) };
+
+    let mut interact_state = Box::new(MockInteractState {
+        props: Box::new(MockPropertySet::default()),
+        redraw_count: 0,
+    });
+    interact_state.props.ptrs.insert(
+        (
+            K_OFX_PROP_EFFECT_INSTANCE.to_str().unwrap_or("").to_owned(),
+            0,
+        ),
+        state_ptr,
+    );
+    let interact_handle = core::ptr::from_mut(interact_state.as_mut()).cast::<c_void>();
+
+    let call_interact = |action: &str, in_args: OfxPropertySetHandle| -> OfxStatus {
+        let Ok(c_action) = CString::new(action) else {
+            return K_OFX_STAT_FAILED;
+        };
+        // SAFETY: Valid interact entrypoint, action string, and mock property handles.
+        unsafe { interact_entry(c_action.as_ptr(), interact_handle, in_args, ptr::null_mut()) }
+    };
+
+    let describe_status = call_interact(K_OFX_ACTION_DESCRIBE, ptr::null_mut());
+    let slave_key = K_OFX_INTERACT_PROP_SLAVE_TO_PARAM
+        .to_str()
+        .unwrap_or("")
+        .to_owned();
+    let mut slave_params = Vec::new();
+    for idx in 0..64i32 {
+        if let Some(s) = interact_state.props.strings.get(&(slave_key.clone(), idx)) {
+            if let Ok(text) = s.to_str() {
+                slave_params.push(text.to_owned());
+            }
+        }
+    }
+
+    let create_status = call_interact(K_OFX_ACTION_CREATE_INSTANCE, ptr::null_mut());
+
+    let mk_pen_args = |pos: [f64; 2]| -> Box<MockPropertySet> {
+        let mut args = Box::new(MockPropertySet::default());
+        let pen_key = K_OFX_INTERACT_PROP_PEN_POSITION
+            .to_str()
+            .unwrap_or("")
+            .to_owned();
+        let scale_key = K_OFX_INTERACT_PROP_PIXEL_SCALE
+            .to_str()
+            .unwrap_or("")
+            .to_owned();
+        args.doubles.insert((pen_key.clone(), 0), pos[0]);
+        args.doubles.insert((pen_key, 1), pos[1]);
+        args.doubles.insert((scale_key.clone(), 0), 1.0);
+        args.doubles.insert((scale_key, 1), 1.0);
+        args.doubles
+            .insert((K_OFX_PROP_TIME.to_str().unwrap_or("").to_owned(), 0), 0.0);
+        args
+    };
+
+    let mut down_args = mk_pen_args(start_canonical);
+    let pen_down_status = call_interact(
+        K_OFX_INTERACT_ACTION_PEN_DOWN,
+        core::ptr::from_mut(down_args.as_mut()).cast::<c_void>(),
+    );
+
+    let mut move_args = mk_pen_args(end_canonical);
+    let pen_motion_status = call_interact(
+        K_OFX_INTERACT_ACTION_PEN_MOTION,
+        core::ptr::from_mut(move_args.as_mut()).cast::<c_void>(),
+    );
+
+    let mut draw_args = mk_pen_args(end_canonical);
+    let draw_status = call_interact(
+        K_OFX_INTERACT_ACTION_DRAW,
+        core::ptr::from_mut(draw_args.as_mut()).cast::<c_void>(),
+    );
+
+    let pen_up_status = call_interact(K_OFX_INTERACT_ACTION_PEN_UP, ptr::null_mut());
+    let _ = call_interact(K_OFX_INTERACT_ACTION_LOSE_FOCUS, ptr::null_mut());
+    let destroy_status = call_interact(K_OFX_ACTION_DESTROY_INSTANCE, ptr::null_mut());
+
+    let def_key = K_OFX_PARAM_PROP_DEFAULT.to_str().unwrap_or("").to_owned();
+    let updated_point = state.params.get(target_param).and_then(|p| {
+        let x = p.props.doubles.get(&(def_key.clone(), 0)).copied()?;
+        let y = p.props.doubles.get(&(def_key, 1)).copied()?;
+        Some([x, y])
+    });
+    let redraw_count = interact_state.redraw_count;
+
+    let _ = call_main(
+        K_OFX_ACTION_DESTROY_INSTANCE,
+        state_ptr,
+        ptr::null_mut(),
+        ptr::null_mut(),
+    );
+    let _ = call_main(
+        K_OFX_ACTION_UNLOAD,
+        ptr::null(),
+        ptr::null_mut(),
+        ptr::null_mut(),
+    );
+
+    Some(MockInteractReport {
+        has_overlay_interact: true,
+        slave_params,
+        describe_status,
+        create_status,
+        pen_down_status,
+        pen_motion_status,
+        pen_up_status,
+        draw_status,
+        destroy_status,
+        redraw_count,
+        updated_point,
+    })
 }
 
 /// Configured clip image passed into [`run_mock_lifecycle`].
@@ -619,6 +924,41 @@ static PARAM_SUITE: OfxParameterSuiteV1 = OfxParameterSuiteV1 {
     param_edit_end: None,
 };
 
+static INTERACT_SUITE: OfxInteractSuiteV1 = OfxInteractSuiteV1 {
+    interact_swap_buffers: Some(mock_interact_swap_buffers),
+    interact_redraw: Some(mock_interact_redraw),
+    interact_get_property_set: Some(mock_interact_get_property_set),
+};
+
+unsafe extern "C" fn mock_interact_swap_buffers(_interact: OfxInteractHandle) -> OfxStatus {
+    K_OFX_STAT_OK
+}
+
+unsafe extern "C" fn mock_interact_redraw(interact: OfxInteractHandle) -> OfxStatus {
+    if interact.is_null() {
+        return K_OFX_STAT_ERR_BAD_HANDLE;
+    }
+    // SAFETY: `interact` points to a valid `MockInteractState`.
+    let state = unsafe { &mut *interact.cast::<MockInteractState>() };
+    state.redraw_count = state.redraw_count.saturating_add(1);
+    K_OFX_STAT_OK
+}
+
+unsafe extern "C" fn mock_interact_get_property_set(
+    interact: OfxInteractHandle,
+    property: *mut OfxPropertySetHandle,
+) -> OfxStatus {
+    if interact.is_null() || property.is_null() {
+        return K_OFX_STAT_ERR_BAD_HANDLE;
+    }
+    // SAFETY: `interact` points to a valid `MockInteractState` and `property` is writable.
+    let state = unsafe { &mut *interact.cast::<MockInteractState>() };
+    unsafe {
+        *property = core::ptr::from_mut(state.props.as_mut()).cast::<c_void>();
+    }
+    K_OFX_STAT_OK
+}
+
 unsafe extern "C" fn mock_fetch_suite(
     _host: OfxPropertySetHandle,
     suite_name: *const c_char,
@@ -637,6 +977,8 @@ unsafe extern "C" fn mock_fetch_suite(
         core::ptr::from_ref(&IMAGE_EFFECT_SUITE).cast::<c_void>()
     } else if name == K_OFX_PARAMETER_SUITE.to_str().unwrap_or("") {
         core::ptr::from_ref(&PARAM_SUITE).cast::<c_void>()
+    } else if name == K_OFX_INTERACT_SUITE.to_str().unwrap_or("") {
+        core::ptr::from_ref(&INTERACT_SUITE).cast::<c_void>()
     } else {
         ptr::null()
     }
@@ -1417,5 +1759,113 @@ mod tests {
         assert_eq!(report.output_bytes[1], 255);
         assert_eq!(report.output_bytes[2], 255);
         assert_eq!(report.output_bytes[3], 255);
+    }
+
+    #[test]
+    fn overlay_interact_drags_point2d_handle_across_ofx_c_abi() {
+        mod interact_test_suite {
+            use bulldog_core::{
+                BufferPool, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, LinearFrame,
+                OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet, RenderContext, RenderInputs,
+            };
+
+            struct PointDragPlugin;
+
+            impl EffectPlugin for PointDragPlugin {
+                fn descriptor(&self) -> EffectDescriptor {
+                    EffectDescriptor {
+                        identifier: "br.com.bulldog.complements.test.point_drag".to_owned(),
+                        label: "Point Drag Test".to_owned(),
+                        grouping: "Bulldog Test".to_owned(),
+                        description: "Verifies OfxInteractSuiteV1 viewport dragging".to_owned(),
+                        version_major: 1,
+                        version_minor: 0,
+                        context: EffectContext::Filter,
+                        params: vec![
+                            ParamDescriptor::point2d(
+                                "anchor",
+                                "Anchor",
+                                "Draggable anchor handle",
+                                [0.25, 0.25],
+                                [0.0, 0.0],
+                                [1.0, 1.0],
+                            ),
+                            ParamDescriptor::point2d(
+                                "target",
+                                "Target",
+                                "Second endpoint handle",
+                                [0.75, 0.75],
+                                [0.0, 0.0],
+                                [1.0, 1.0],
+                            ),
+                        ],
+                    }
+                }
+
+                fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+                    Some(OverlaySpec::segment(
+                        OverlayHandle::new("anchor", "Anchor"),
+                        OverlayHandle::new("target", "Target"),
+                        [0.1, 0.9, 1.0, 1.0],
+                        true,
+                    ))
+                }
+
+                fn render(
+                    &self,
+                    inputs: &RenderInputs<'_>,
+                    output: &mut LinearFrame,
+                    _params: &ParamSet,
+                    _ctx: &RenderContext<'_>,
+                    _pool: &mut BufferPool,
+                ) -> CoreResult<()> {
+                    if let Some(src) = inputs.source {
+                        output.copy_from(src)
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
+
+            crate::register_ofx_suite!((
+                TEST_POINT_DRAG,
+                c"br.com.bulldog.complements.test.point_drag",
+                1,
+                0,
+                || Box::new(PointDragPlugin)
+            ));
+        }
+
+        assert_eq!(interact_test_suite::ofx_plugin_count(), 1);
+
+        // Frame size 400x200 => `anchor` at (0.25, 0.25) maps to canonical (100.0, 50.0).
+        // Dragging it to canonical (240.0, 150.0) should update `anchor` to (0.60, 0.75).
+        // SAFETY: `interact_test_suite::ofx_plugin(0)` returns a valid static `OfxPlugin`.
+        let report = unsafe {
+            run_mock_interact_drag(
+                interact_test_suite::ofx_plugin(0),
+                EffectContext::Filter,
+                [400, 200],
+                [100.0, 50.0],
+                [240.0, 150.0],
+                "anchor",
+            )
+        }
+        .expect("interact drag report must succeed");
+
+        assert!(report.has_overlay_interact);
+        assert_eq!(report.slave_params, vec!["anchor", "target"]);
+        assert_eq!(report.describe_status, K_OFX_STAT_OK);
+        assert_eq!(report.create_status, K_OFX_STAT_OK);
+        assert_eq!(report.pen_down_status, K_OFX_STAT_OK);
+        assert_eq!(report.pen_motion_status, K_OFX_STAT_OK);
+        assert_eq!(report.draw_status, K_OFX_STAT_OK);
+        assert_eq!(report.pen_up_status, K_OFX_STAT_OK);
+        assert_eq!(report.destroy_status, K_OFX_STAT_OK);
+        assert!(report.redraw_count >= 3);
+
+        let updated = report.updated_point.expect("anchor point must be updated");
+        assert!((updated[0] - 0.60).abs() < 1e-6, "x={}", updated[0]);
+        assert!((updated[1] - 0.75).abs() < 1e-6, "y={}", updated[1]);
     }
 }

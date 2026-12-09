@@ -18,13 +18,14 @@
 pub mod abi;
 pub mod dispatch;
 pub mod export;
+mod interact_gl;
 pub mod mock_host;
 pub mod validate;
 
 pub use abi::{
     K_OFX_STAT_ERR_BAD_HANDLE, K_OFX_STAT_ERR_BAD_INDEX, K_OFX_STAT_ERR_MISSING_HOST_FEATURE,
     K_OFX_STAT_ERR_UNSUPPORTED, K_OFX_STAT_FAILED, K_OFX_STAT_OK, K_OFX_STAT_REPLY_DEFAULT,
-    OfxHost, OfxPlugin, OfxPropertySetHandle, OfxStatus,
+    OfxHost, OfxInteractHandle, OfxInteractSuiteV1, OfxPlugin, OfxPropertySetHandle, OfxStatus,
 };
 pub use dispatch::PluginSlot;
 pub use validate::{REQUIRED_ID_PREFIX, ValidationError, validate_plugin, validate_suite};

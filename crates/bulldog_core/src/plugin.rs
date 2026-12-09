@@ -3,6 +3,7 @@ use crate::backend::BackendKind;
 use crate::color::{ColorSpace, PreMultiplication};
 use crate::error::CoreResult;
 use crate::image::{BufferPool, LinearFrame};
+use crate::interact::OverlaySpec;
 use crate::math::{RectD, RectI};
 use crate::param::{ParamDescriptor, ParamSet};
 
@@ -227,6 +228,16 @@ pub trait EffectPlugin: Send + Sync {
 
     /// Notification callback invoked on `OfxActionInstanceChanged` (including [`ParamKind::PushButton`] clicks).
     fn on_param_changed(&self, _param_name: &str, _params: &ParamSet, _frame_time: f64) {}
+
+    /// Declares interactive viewport handles and guide lines (`OfxInteractSuiteV1`) for direct
+    /// manipulation inside the NLE monitor and `bulldog_studio`.
+    ///
+    /// By default, automatically exposes a draggable handle for every [`ParamKind::Point2D`]
+    /// parameter declared in [`Self::descriptor`]. Spatial plugins (polygons, corner pins,
+    /// wires, routes, flares) override this to add connecting lines, loops, and custom colors.
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        OverlaySpec::from_descriptor_params(&self.descriptor().params)
+    }
 
     /// Reports whether the effect is a no-op at `(params, frame_time)` and which input
     /// clip can be passed through untouched by the host (`OfxImageEffectActionIsIdentity`).

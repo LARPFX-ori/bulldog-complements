@@ -39,6 +39,7 @@ Todos os identificadores OpenFX seguem o prefixo `br.com.bulldog.complements.<su
 | **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.split_diopter` | Bulldog Split Diopter | Filter | Preserva | Sim (`mix=0` ou parâmetros em `0`) | CPU (rayon) | Implementado |
 | **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.solarize_curve` | Bulldog Solarize Curve | Filter | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |
 | **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.spotlight_beam` | Bulldog Spotlight Beam | Filter | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |
+| **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.neon_path` | Bulldog Neon Path | Filter | Preserva | Sim (`intensity=0`) | CPU (rayon) | Implementado |
 | **Dulcia Nitentia** | `BulldogDulciaNitentia.ofx.bundle` | `br.com.bulldog.complements.dulcia_nitentia.optical_vignette` | Bulldog Optical Vignette | Filter | Preserva | Sim (`strength=0` e `grain=0`) | CPU (rayon) | Implementado |
 | **Dulcia Nitentia** | `BulldogDulciaNitentia.ofx.bundle` | `br.com.bulldog.complements.dulcia_nitentia.cdl_grade` | Bulldog Tone Wheels | Filter | Preserva | Sim (slope=1, offset=0, power=1, saturation=1) | CPU (rayon) | Implementado |
 | **Dulcia Nitentia** | `BulldogDulciaNitentia.ofx.bundle` | `br.com.bulldog.complements.dulcia_nitentia.tone_tint` | Bulldog Tone Tint | Filter | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |
@@ -90,6 +91,7 @@ Todos os identificadores OpenFX seguem o prefixo `br.com.bulldog.complements.<su
 | **TrackerMan** | `BulldogTrackerMan.ofx.bundle` | `br.com.bulldog.complements.tracker_man.mesh_warp` | Bulldog Mesh Warp | Filter | Preserva | Sim (9 pontos na grade neutra) | CPU (rayon) | Implementado |
 | **TrackerMan** | `BulldogTrackerMan.ofx.bundle` | `br.com.bulldog.complements.tracker_man.clean_plate_fill` | Bulldog Clean Plate Fill | General | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |
 | **TrackerMan** | `BulldogTrackerMan.ofx.bundle` | `br.com.bulldog.complements.tracker_man.planar_tracker` | Bulldog Planar Tracker | General | Preserva | Sim (`mix=0` ou `frame == reference_frame` em Stabilize) | CPU (rayon) | Implementado |
+| **TrackerMan** | `BulldogTrackerMan.ofx.bundle` | `br.com.bulldog.complements.tracker_man.surface_stabilize` | Bulldog Surface Stabilize | Filter | Preserva | Sim (`smoothness=0` sem zoom extra) | CPU (rayon) | Implementado |
 | **Glass Brokers** | `BulldogGlassBrokers.ofx.bundle` | `br.com.bulldog.complements.glass_brokers.facet_wipe` | Bulldog Facet Wipe 3D | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
 | **Glass Brokers** | `BulldogGlassBrokers.ofx.bundle` | `br.com.bulldog.complements.glass_brokers.pixel_smear` | Bulldog Pixel Smear | Filter | Preserva | Sim (`position=1`) | CPU (rayon) | Implementado |
 | **Glass Brokers** | `BulldogGlassBrokers.ofx.bundle` | `br.com.bulldog.complements.glass_brokers.sector_mirror` | Bulldog Sector Mirror | Filter | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |
@@ -126,6 +128,7 @@ Todos os identificadores OpenFX seguem o prefixo `br.com.bulldog.complements.<su
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.strobe_cut` | Bulldog Strobe Cut | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.codec_corrupt` | Bulldog Codec Corrupt | Filter | Preserva | Sim (`mix=0` ou danos em `0`) | CPU (rayon) | Implementado |
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.speed_lines` | Bulldog Speed Lines | Filter | Preserva | Sim (`opacity=0`) | CPU (rayon) | Implementado |
+| **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.film_burn_overlay` | Bulldog Film Burn Overlay | Filter | Preserva | Sim (`intensity=0`) | CPU (rayon) | Implementado |
 | **Particulae Legales** | `BulldogParticulaeLegales.ofx.bundle` | `br.com.bulldog.complements.particulae_legales.ambient_embers` | Bulldog Ambient Embers | Filter | Preserva | Sim (`density=0`) | CPU (rayon) | Implementado |
 | **Particulae Legales** | `BulldogParticulaeLegales.ofx.bundle` | `br.com.bulldog.complements.particulae_legales.weather_drift` | Bulldog Weather Drift | Filter | Preserva | Sim (`density=0`) | CPU (rayon) | Implementado |
 | **Particulae Legales** | `BulldogParticulaeLegales.ofx.bundle` | `br.com.bulldog.complements.particulae_legales.spark_burst` | Bulldog Spark Burst | Filter | Preserva | Sim (`intensity=0`) | CPU (rayon) | Implementado |

@@ -10,21 +10,29 @@
     clippy::unreachable
 )]
 
+pub mod elastic_slide;
 pub mod film_burn_cut;
 pub mod film_wear;
 pub mod flash_dissolve;
 pub mod halftone_dots;
 pub mod holo_scan;
+pub mod ink_bleed_cut;
 pub mod leak_dissolve;
+pub mod lens_zoom_cut;
 pub mod mosaic_cut;
+pub mod paper_rip;
 pub mod tape_decay;
+pub use elastic_slide::{ELASTIC_SLIDE_ID, ElasticSlideTransition};
 pub use film_burn_cut::{FILM_BURN_CUT_ID, FilmBurnCutTransition};
 pub use film_wear::{FILM_WEAR_ID, FilmWearEffect};
 pub use flash_dissolve::{FLASH_DISSOLVE_ID, FlashDissolveTransition};
 pub use halftone_dots::{HALFTONE_DOTS_ID, HalftoneDotsEffect};
 pub use holo_scan::{HOLO_SCAN_ID, HoloScanEffect};
+pub use ink_bleed_cut::{INK_BLEED_CUT_ID, InkBleedCutTransition};
 pub use leak_dissolve::{LEAK_DISSOLVE_ID, LeakDissolveTransition};
+pub use lens_zoom_cut::{LENS_ZOOM_CUT_ID, LensZoomCutTransition};
 pub use mosaic_cut::{MOSAIC_CUT_ID, MosaicCutTransition};
+pub use paper_rip::{PAPER_RIP_ID, PaperRipTransition};
 pub use tape_decay::{TAPE_DECAY_ID, TapeDecayEffect};
 
 use core::f32::consts::{PI, TAU};
@@ -2429,6 +2437,10 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(HalftoneDotsEffect),
         Box::new(HoloScanEffect),
         Box::new(FilmWearEffect),
+        Box::new(LensZoomCutTransition),
+        Box::new(ElasticSlideTransition),
+        Box::new(PaperRipTransition),
+        Box::new(InkBleedCutTransition),
     ]
 }
 
@@ -2558,6 +2570,34 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(FilmWearEffect)
+    ),
+    (
+        UNIVERSUM_LENS_ZOOM_CUT,
+        c"br.com.bulldog.complements.universum.lens_zoom_cut",
+        1,
+        0,
+        || Box::new(LensZoomCutTransition)
+    ),
+    (
+        UNIVERSUM_ELASTIC_SLIDE,
+        c"br.com.bulldog.complements.universum.elastic_slide",
+        1,
+        0,
+        || Box::new(ElasticSlideTransition)
+    ),
+    (
+        UNIVERSUM_PAPER_RIP,
+        c"br.com.bulldog.complements.universum.paper_rip",
+        1,
+        0,
+        || Box::new(PaperRipTransition)
+    ),
+    (
+        UNIVERSUM_INK_BLEED_CUT,
+        c"br.com.bulldog.complements.universum.ink_bleed_cut",
+        1,
+        0,
+        || Box::new(InkBleedCutTransition)
     ),
 );
 

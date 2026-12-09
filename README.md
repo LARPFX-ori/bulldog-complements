@@ -10,9 +10,9 @@ Coleção open-source de plug-ins nativos **OpenFX (OFX 1.4)** de efeitos visuai
 - **Desempenho em Qualquer Hardware:** Paralelismo seguro por linhas com `rayon`, pool de buffers reutilizáveis por instância, cancelamento cooperativo (`OfxAbort`) e backend GPU opcional `bulldog_gpu` (`wgpu`/WGSL) com fallback automático obrigatório em CPU.
 - **Um `.ofx.bundle` por Suíte:** Identificadores OpenFX sob o namespace `br.com.bulldog.complements.*`.
 
-## Suítes da Coleção (109 Plug-ins OpenFX 1.4)
+## Suítes da Coleção (113 Plug-ins OpenFX 1.4)
 
-A coleção conta atualmente com **109 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
+A coleção conta atualmente com **113 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
 
 | Suíte | Crate | Bundle OpenFX | Plug-ins | Domínio |
 | --- | --- | --- | :-: | --- |
@@ -23,7 +23,7 @@ A coleção conta atualmente com **109 plug-ins ativos** distribuídos nas **9 s
 | **3D Transitions** | `transitions_3d` | `BulldogTransitions3d.ofx.bundle` | 10 | Transições espaciais e geométricas 3D em perspectiva (`OfxImageEffectContextTransition`) |
 | **TrackerMan** | `tracker_man` | `BulldogTrackerMan.ofx.bundle` | 6 | Rastreamento planar temporal (IC-LK), transformações projetivas (*corner pin*), remoção por *clean plate*, estabilização e rotoscopia |
 | **Glass Brokers** | `glass_brokers` | `BulldogGlassBrokers.ofx.bundle` | 9 | Facetas 3D, vidro fosco, extrusão 2.5D, warp polar, fraturas, refração e transições geométricas estilizadas |
-| **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | 18 | Estilização retrô/analógica (fita magnética, película gasta, CRT, holograma, retícula halftone, sinal, varredura, glitch), HUDs, motion graphics e transições estilizadas |
+| **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | 22 | Estilização retrô/analógica (fita magnética, película gasta, CRT, holograma, retícula halftone, sinal, glitch), HUDs, motion graphics e transições cinematográficas/editoriais |
 | **Particulae Legales** | `particulae_legales` | `BulldogParticulaeLegales.ofx.bundle` | 8 | Sistemas determinísticos de partículas procedurais (brasas, fumaça, faíscas, bokeh, névoa 2.5D, constelações e cáusticas) |
 
 Consulte a lista completa de plug-ins implementados, contextos, comportamento de RoD/RoI, `IsIdentity` e identificadores OpenFX em [`CATALOG.md`](CATALOG.md).

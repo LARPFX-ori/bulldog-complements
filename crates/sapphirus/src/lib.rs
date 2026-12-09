@@ -14,10 +14,12 @@ pub mod atmosphere_mist;
 pub mod edge_glow;
 pub mod lens_bokeh;
 pub mod light_sweep;
+pub mod pixel_sort;
 pub use atmosphere_mist::{ATMOSPHERE_MIST_ID, AtmosphereMistEffect};
 pub use edge_glow::{EDGE_GLOW_ID, EdgeGlowEffect};
 pub use lens_bokeh::{LENS_BOKEH_ID, LensBokehEffect};
 pub use light_sweep::{LIGHT_SWEEP_ID, LightSweepEffect};
+pub use pixel_sort::{PIXEL_SORT_ID, PixelSortEffect};
 
 use core::f32::consts::TAU;
 
@@ -2155,6 +2157,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(EdgeGlowEffect),
         Box::new(LightSweepEffect),
         Box::new(AtmosphereMistEffect),
+        Box::new(PixelSortEffect),
     ]
 }
 
@@ -2235,6 +2238,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(AtmosphereMistEffect)
+    ),
+    (
+        SAPPHIRUS_PIXEL_SORT,
+        c"br.com.bulldog.complements.sapphirus.pixel_sort",
+        1,
+        0,
+        || Box::new(PixelSortEffect)
     ),
 );
 

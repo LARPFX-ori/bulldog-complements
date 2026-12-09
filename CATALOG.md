@@ -22,6 +22,7 @@ Todos os identificadores OpenFX seguem o prefixo `br.com.bulldog.complements.<su
 | **Continuus** | `BulldogContinuus.ofx.bundle` | `br.com.bulldog.complements.continuus.difference_matte` | Bulldog Difference Matte | General | Preserva | Sim (`mix=0`, fora de Matte Only) | CPU (rayon) | Implementado |
 | **Continuus** | `BulldogContinuus.ofx.bundle` | `br.com.bulldog.complements.continuus.channel_blur` | Bulldog Channel Blur | Filter | Expande | Sim (`mix=0` ou todos os raios em `0`) | CPU (rayon) | Implementado |
 | **Continuus** | `BulldogContinuus.ofx.bundle` | `br.com.bulldog.complements.continuus.median_clean` | Bulldog Median Clean | Filter | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |
+| **Continuus** | `BulldogContinuus.ofx.bundle` | `br.com.bulldog.complements.continuus.painterly_wash` | Bulldog Painterly Wash | Filter | Preserva | Sim (`mix=0` ou parâmetros neutros) | CPU (rayon) | Implementado |
 | **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.optical_glow` | Bulldog Optical Glow | Filter | Expande | Sim (`intensity=0`) | CPU (rayon) | Implementado |
 | **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.stray_light` | Bulldog Stray Light | Filter | Preserva | Sim (`intensity=0`) | CPU (rayon) | Implementado |
 | **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.chromatic_split` | Bulldog Chromatic Split | Filter | Preserva | Sim (`strength=0` ou todos os shifts em `0`) | CPU (rayon) | Implementado |
@@ -33,6 +34,7 @@ Todos os identificadores OpenFX seguem o prefixo `br.com.bulldog.complements.<su
 | **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.edge_glow` | Bulldog Edge Glow | Filter | Expande | Sim (`intensity=0`, fora de Edges Only) | CPU (rayon) | Implementado |
 | **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.light_sweep` | Bulldog Light Sweep | Filter | Preserva | Sim (`intensity=0` e `edge_glint=0`) | CPU (rayon) | Implementado |
 | **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.atmosphere_mist` | Bulldog Atmosphere Mist | Filter | Expande | Sim (`strength=0` ou `radius=0`) | CPU (rayon) | Implementado |
+| **Sapphirus** | `BulldogSapphirus.ofx.bundle` | `br.com.bulldog.complements.sapphirus.pixel_sort` | Bulldog Pixel Sort | Filter | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |
 | **Dulcia Nitentia** | `BulldogDulciaNitentia.ofx.bundle` | `br.com.bulldog.complements.dulcia_nitentia.optical_vignette` | Bulldog Optical Vignette | Filter | Preserva | Sim (`strength=0` e `grain=0`) | CPU (rayon) | Implementado |
 | **Dulcia Nitentia** | `BulldogDulciaNitentia.ofx.bundle` | `br.com.bulldog.complements.dulcia_nitentia.cdl_grade` | Bulldog Tone Wheels | Filter | Preserva | Sim (slope=1, offset=0, power=1, saturation=1) | CPU (rayon) | Implementado |
 | **Dulcia Nitentia** | `BulldogDulciaNitentia.ofx.bundle` | `br.com.bulldog.complements.dulcia_nitentia.tone_tint` | Bulldog Tone Tint | Filter | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |
@@ -97,6 +99,8 @@ Todos os identificadores OpenFX seguem o prefixo `br.com.bulldog.complements.<su
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.film_burn_cut` | Bulldog Film Burn Cut | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.mosaic_cut` | Bulldog Mosaic Cut | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.leak_dissolve` | Bulldog Leak Dissolve | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
+| **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.halftone_dots` | Bulldog Halftone Dots | Filter | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |
+| **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.holo_scan` | Bulldog Holo Scan | Filter | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |
 | **Particulae Legales** | `BulldogParticulaeLegales.ofx.bundle` | `br.com.bulldog.complements.particulae_legales.ambient_embers` | Bulldog Ambient Embers | Filter | Preserva | Sim (`density=0`) | CPU (rayon) | Implementado |
 | **Particulae Legales** | `BulldogParticulaeLegales.ofx.bundle` | `br.com.bulldog.complements.particulae_legales.weather_drift` | Bulldog Weather Drift | Filter | Preserva | Sim (`density=0`) | CPU (rayon) | Implementado |
 | **Particulae Legales** | `BulldogParticulaeLegales.ofx.bundle` | `br.com.bulldog.complements.particulae_legales.spark_burst` | Bulldog Spark Burst | Filter | Preserva | Sim (`intensity=0`) | CPU (rayon) | Implementado |

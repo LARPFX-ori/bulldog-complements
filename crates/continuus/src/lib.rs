@@ -19,6 +19,7 @@ pub mod light_wrap;
 pub mod matte_refine;
 pub mod median_clean;
 pub mod motion_trails;
+pub mod painterly_wash;
 pub mod rgb_time_shift;
 pub use channel_blur::{CHANNEL_BLUR_ID, ChannelBlurEffect};
 pub use difference_matte::{DIFFERENCE_MATTE_ID, DifferenceMatteEffect};
@@ -29,6 +30,7 @@ pub use light_wrap::{LIGHT_WRAP_ID, LightWrapEffect};
 pub use matte_refine::{MATTE_REFINE_ID, MatteRefineEffect};
 pub use median_clean::{MEDIAN_CLEAN_ID, MedianCleanEffect};
 pub use motion_trails::{MOTION_TRAILS_ID, MotionTrailsEffect};
+pub use painterly_wash::{PAINTERLY_WASH_ID, PainterlyWashEffect};
 pub use rgb_time_shift::{RGB_TIME_SHIFT_ID, RgbTimeShiftEffect};
 
 use core::f32::consts::{PI, TAU};
@@ -1487,6 +1489,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(DifferenceMatteEffect),
         Box::new(ChannelBlurEffect),
         Box::new(MedianCleanEffect),
+        Box::new(PainterlyWashEffect),
     ]
 }
 
@@ -1617,6 +1620,13 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(MedianCleanEffect)
     ),
+    (
+        CONTINUUS_PAINTERLY_WASH,
+        c"br.com.bulldog.complements.continuus.painterly_wash",
+        1,
+        0,
+        || Box::new(PainterlyWashEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -1633,12 +1643,12 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 18);
-        for idx in 0..18 {
+        assert_eq!(ofx_plugin_count(), 19);
+        for idx in 0..19 {
             assert!(!ofx_plugin(idx).is_null());
         }
         assert!(ofx_plugin(-1).is_null());
-        assert!(ofx_plugin(18).is_null());
+        assert!(ofx_plugin(19).is_null());
     }
 
     #[test]

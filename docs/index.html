@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bulldog Complements v0.1.0 — Galeria de Efeitos OpenFX</title>
+  <meta
+    name="description"
+    content="Galeria visual interativa com todos os 69 plug-ins OpenFX 1.4 disponíveis no Bulldog Complements v0.1.0, distribuídos em 9 suítes nativas em Rust."
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-block">
+        <div class="brand-row">
+          <h1>Bulldog Complements</h1>
+          <span class="version-badge">v0.1.0</span>
+        </div>
+        <p class="subtitle">
+          Galeria visual dos <strong id="total-count">69</strong> efeitos e transições OpenFX 1.4
+          em <strong>9 suítes</strong> — pré-visualizações renderizadas diretamente pelo motor Rust
+          nativo sobre cenas procedurais originais.
+        </p>
+      </div>
+      <div class="header-actions">
+        <button id="toggle-before-all" class="btn btn-ghost" type="button" aria-pressed="false">
+          Mostrar Original (Antes)
+        </button>
+        <a
+          class="btn btn-primary"
+          href="https://github.com/LARPFX-ori/bulldog-complements/releases/tag/v0.1.0"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Baixar v0.1.0
+        </a>
+        <a
+          class="btn btn-secondary"
+          href="https://github.com/LARPFX-ori/bulldog-complements"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          GitHub
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <section class="toolbar" aria-label="Filtros do catálogo">
+    <div class="container toolbar-inner">
+      <div class="search-and-context">
+        <label class="search-wrap" for="search-input">
+          <span class="sr-only">Buscar efeito por nome, suíte ou identificador</span>
+          <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.75" />
+            <path d="M13.5 13.5L17.5 17.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+          </svg>
+          <input
+            id="search-input"
+            type="search"
+            placeholder="Buscar efeito, ID ou descrição… (tecla /)"
+            autocomplete="off"
+          />
+        </label>
+
+        <div class="context-group" role="group" aria-label="Filtrar por contexto OpenFX">
+          <button class="ctx-btn is-active" data-context="all" type="button">Todos</button>
+          <button class="ctx-btn" data-context="Filter" type="button">Filter</button>
+          <button class="ctx-btn" data-context="Transition" type="button">Transition</button>
+          <button class="ctx-btn" data-context="General" type="button">General</button>
+        </div>
+      </div>
+
+      <div id="suite-pills" class="suite-pills" role="tablist" aria-label="Filtrar por suíte"></div>
+
+      <div class="status-line">
+        <span id="visible-summary">Carregando catálogo v0.1.0…</span>
+        <span class="hint-text">Clique em qualquer cartão para comparar Antes / Depois</span>
+      </div>
+    </div>
+  </section>
+
+  <main class="container gallery-main" id="gallery-root" aria-live="polite">
+    <div class="loading-state">Carregando os 69 efeitos da versão 0.1.0…</div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Bulldog Complements v0.1.0</strong> — Coleção OpenFX 1.4 open-source em Rust nativo
+        (<code>MIT OR Apache-2.0</code>).
+      </div>
+      <div class="footer-links">
+        <span>Windows: <code>install-windows.cmd</code></span>
+        <span>·</span>
+        <span>Linux: <code>sudo ./install-linux.sh</code></span>
+        <span>·</span>
+        <a
+          href="https://github.com/LARPFX-ori/bulldog-complements/blob/main/CATALOG.md"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          CATALOG.md
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Interactive Before/After Comparison Modal -->
+  <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="lightbox-backdrop" data-close-modal="true"></div>
+    <div class="lightbox-dialog">
+      <div class="lightbox-header">
+        <div>
+          <div class="modal-badges">
+            <span id="modal-suite" class="badge badge-suite"></span>
+            <span id="modal-context" class="badge badge-ctx"></span>
+            <span id="modal-params" class="badge badge-muted"></span>
+          </div>
+          <h2 id="modal-title"></h2>
+        </div>
+        <div class="modal-nav">
+          <button id="modal-prev" class="icon-btn" type="button" title="Anterior (←)" aria-label="Efeito anterior">←</button>
+          <button id="modal-next" class="icon-btn" type="button" title="Próximo (→)" aria-label="Próximo efeito">→</button>
+          <button id="modal-close" class="icon-btn" type="button" title="Fechar (Esc)" aria-label="Fechar">✕</button>
+        </div>
+      </div>
+
+      <div class="compare-stage" id="compare-stage">
+        <img id="modal-img-after" class="compare-img" alt="" />
+        <div class="compare-before-clip" id="compare-before-clip">
+          <img id="modal-img-before" class="compare-img" alt="" />
+        </div>
+        <div class="compare-divider" id="compare-divider" aria-hidden="true">
+          <div class="compare-handle">⇄</div>
+        </div>
+        <span class="compare-tag compare-tag-left">Original</span>
+        <span class="compare-tag compare-tag-right">Efeito v0.1.0</span>
+        <input
+          id="compare-slider"
+          class="compare-range"
+          type="range"
+          min="0"
+          max="100"
+          value="35"
+          aria-label="Divisor de comparação Antes e Depois"
+        />
+      </div>
+
+      <div class="lightbox-footer">
+        <p id="modal-description" class="modal-desc"></p>
+        <div class="modal-meta-row">
+          <code id="modal-id" class="mono-id"></code>
+          <span id="modal-bundle" class="mono-bundle"></span>
+          <button id="copy-id-btn" class="btn btn-ghost btn-sm" type="button">Copiar ID OFX</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

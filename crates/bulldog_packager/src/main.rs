@@ -11,6 +11,8 @@
     clippy::unreachable
 )]
 
+mod previews;
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -98,6 +100,7 @@ fn main() -> ExitCode {
         "package" => run_package(args.get(1..).unwrap_or(&[])),
         "validate-catalog" => run_validate_catalog(),
         "check-licenses" => run_check_licenses(),
+        "render-previews" => previews::run_render_previews(args.get(1..).unwrap_or(&[])),
         "help" | "--help" | "-h" => {
             print_usage();
             Ok(())
@@ -121,7 +124,8 @@ fn print_usage() {
          USAGE:\n\
            bulldog_packager package [--profile debug|release] [--out-dir <path>]\n\
            bulldog_packager validate-catalog\n\
-           bulldog_packager check-licenses"
+           bulldog_packager check-licenses\n\
+           bulldog_packager render-previews [--out-dir <path>]"
     );
 }
 

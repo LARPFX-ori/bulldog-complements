@@ -15,6 +15,7 @@ pub mod difference_matte;
 pub mod displacement_map;
 pub mod flash_remove;
 pub mod flicker_stabilize;
+pub mod frame_blend;
 pub mod frame_posterize;
 pub mod light_wrap;
 pub mod matte_refine;
@@ -28,6 +29,7 @@ pub use difference_matte::{DIFFERENCE_MATTE_ID, DifferenceMatteEffect};
 pub use displacement_map::{DISPLACEMENT_MAP_ID, DisplacementMapEffect};
 pub use flash_remove::{FLASH_REMOVE_ID, FlashRemoveEffect};
 pub use flicker_stabilize::{FLICKER_STABILIZE_ID, FlickerStabilizeEffect};
+pub use frame_blend::{FRAME_BLEND_ID, FrameBlendEffect};
 pub use frame_posterize::{FRAME_POSTERIZE_ID, FramePosterizeEffect};
 pub use light_wrap::{LIGHT_WRAP_ID, LightWrapEffect};
 pub use matte_refine::{MATTE_REFINE_ID, MatteRefineEffect};
@@ -1496,6 +1498,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(PainterlyWashEffect),
         Box::new(SpillSuppressEffect),
         Box::new(FlashRemoveEffect),
+        Box::new(FrameBlendEffect),
     ]
 }
 
@@ -1647,6 +1650,13 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(FlashRemoveEffect)
     ),
+    (
+        CONTINUUS_FRAME_BLEND,
+        c"br.com.bulldog.complements.continuus.frame_blend",
+        1,
+        0,
+        || Box::new(FrameBlendEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -1663,12 +1673,12 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 21);
-        for idx in 0..21 {
+        assert_eq!(ofx_plugin_count(), 22);
+        for idx in 0..22 {
             assert!(!ofx_plugin(idx).is_null());
         }
         assert!(ofx_plugin(-1).is_null());
-        assert!(ofx_plugin(21).is_null());
+        assert!(ofx_plugin(22).is_null());
     }
 
     #[test]

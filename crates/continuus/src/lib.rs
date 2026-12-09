@@ -1575,7 +1575,8 @@ mod tests {
         assert!(!ofx_plugin(7).is_null());
         assert!(!ofx_plugin(8).is_null());
         assert!(!ofx_plugin(9).is_null());
-        assert!(ofx_plugin(10).is_null());
+        assert!(!ofx_plugin(10).is_null());
+        assert!(ofx_plugin(11).is_null());
     }
 
     #[test]

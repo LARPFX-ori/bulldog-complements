@@ -29,7 +29,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPECTED_SUITES = 9
-EXPECTED_PLUGINS = 85
+EXPECTED_PLUGINS = 89
 
 
 def send_msg(pipe, obj: dict, data: bytes = b"") -> None:

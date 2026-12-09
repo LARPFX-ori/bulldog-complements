@@ -73,6 +73,10 @@ Todos os identificadores OpenFX seguem o prefixo `br.com.bulldog.complements.<su
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.crt_display` | Bulldog CRT Display | Filter | Preserva | Sim (`mix=0`) | CPU (rayon) | Implementado |
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.hud_rings` | Bulldog HUD Rings | Filter | Preserva | Sim (`opacity=0`) | CPU (rayon) | Implementado |
 | **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.tape_decay` | Bulldog Tape Decay | Filter | Preserva | Sim (`intensity=0`) | CPU (rayon) | Implementado |
+| **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.flash_dissolve` | Bulldog Flash Dissolve | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
+| **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.film_burn_cut` | Bulldog Film Burn Cut | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
+| **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.mosaic_cut` | Bulldog Mosaic Cut | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
+| **Universum** | `BulldogUniversum.ofx.bundle` | `br.com.bulldog.complements.universum.leak_dissolve` | Bulldog Leak Dissolve | Transition | União | Sim (`0.0`→From, `1.0`→To) | CPU (rayon) | Implementado |
 | **Particulae Legales** | `BulldogParticulaeLegales.ofx.bundle` | `br.com.bulldog.complements.particulae_legales.ambient_embers` | Bulldog Ambient Embers | Filter | Preserva | Sim (`density=0`) | CPU (rayon) | Implementado |
 | **Particulae Legales** | `BulldogParticulaeLegales.ofx.bundle` | `br.com.bulldog.complements.particulae_legales.weather_drift` | Bulldog Weather Drift | Filter | Preserva | Sim (`density=0`) | CPU (rayon) | Implementado |
 | **Particulae Legales** | `BulldogParticulaeLegales.ofx.bundle` | `br.com.bulldog.complements.particulae_legales.spark_burst` | Bulldog Spark Burst | Filter | Preserva | Sim (`intensity=0`) | CPU (rayon) | Implementado |

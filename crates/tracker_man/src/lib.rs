@@ -11,11 +11,17 @@
 )]
 
 pub mod clean_plate_fill;
+pub mod clone_patch;
 pub mod planar_tracker;
+pub mod poly_matte;
 pub mod surface_stabilize;
+pub mod wire_erase;
 pub use clean_plate_fill::{CLEAN_PLATE_FILL_ID, CleanPlateFillEffect};
+pub use clone_patch::{CLONE_PATCH_ID, ClonePatchEffect};
 pub use planar_tracker::{PLANAR_TRACKER_ID, PlanarTrackerEffect, estimate_planar_homography};
+pub use poly_matte::{POLY_MATTE_ID, PolyMatteEffect};
 pub use surface_stabilize::{SURFACE_STABILIZE_ID, SurfaceStabilizeEffect};
+pub use wire_erase::{WIRE_ERASE_ID, WireEraseEffect};
 
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
@@ -893,6 +899,9 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(CleanPlateFillEffect),
         Box::new(PlanarTrackerEffect::default()),
         Box::new(SurfaceStabilizeEffect),
+        Box::new(WireEraseEffect),
+        Box::new(ClonePatchEffect),
+        Box::new(PolyMatteEffect),
     ]
 }
 
@@ -945,6 +954,27 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(SurfaceStabilizeEffect)
+    ),
+    (
+        TRACKER_MAN_WIRE_ERASE,
+        c"br.com.bulldog.complements.tracker_man.wire_erase",
+        1,
+        0,
+        || Box::new(WireEraseEffect)
+    ),
+    (
+        TRACKER_MAN_CLONE_PATCH,
+        c"br.com.bulldog.complements.tracker_man.clone_patch",
+        1,
+        0,
+        || Box::new(ClonePatchEffect)
+    ),
+    (
+        TRACKER_MAN_POLY_MATTE,
+        c"br.com.bulldog.complements.tracker_man.poly_matte",
+        1,
+        0,
+        || Box::new(PolyMatteEffect)
     ),
 );
 

@@ -10,9 +10,9 @@ Coleção open-source de plug-ins nativos **OpenFX (OFX 1.4)** de efeitos visuai
 - **Desempenho em Qualquer Hardware:** Paralelismo seguro por linhas com `rayon`, pool de buffers reutilizáveis por instância, cancelamento cooperativo (`OfxAbort`) e backend GPU opcional `bulldog_gpu` (`wgpu`/WGSL) com fallback automático obrigatório em CPU.
 - **Um `.ofx.bundle` por Suíte:** Identificadores OpenFX sob o namespace `br.com.bulldog.complements.*`.
 
-## Suítes da Coleção (89 Plug-ins OpenFX 1.4)
+## Suítes da Coleção (93 Plug-ins OpenFX 1.4)
 
-A coleção conta atualmente com **89 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
+A coleção conta atualmente com **93 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
 
 | Suíte | Crate | Bundle OpenFX | Plug-ins | Domínio |
 | --- | --- | --- | :-: | --- |
@@ -20,7 +20,7 @@ A coleção conta atualmente com **89 plug-ins ativos** distribuídos nas **9 su
 | **Sapphirus** | `sapphirus` | `BulldogSapphirus.ofx.bundle` | 11 | Óptica de precisão, glows HDR, bokeh poligonal, difusão mist, light sweep, lens flares procedurais, aberração cromática e luz volumétrica |
 | **Dulcia Nitentia** | `dulcia_nitentia` | `BulldogDulciaNitentia.ofx.bundle` | 13 | Color grading, separação quente/frio, LUTs `.cube`, denoise temporal, emulação de película, curvas tonais, halation, vinhetas ópticas e grão fotoquímico dedicado |
 | **Caeruleus Nebulosus** | `caeruleus_nebulosus` | `BulldogCaeruleusNebulosus.ofx.bundle` | 9 | Utilitários de produção, mattes/enquadramento, split-screen, gerador de títulos, PiP e ajustes rápidos |
-| **3D Transitions** | `transitions_3d` | `BulldogTransitions3d.ofx.bundle` | 6 | Transições espaciais e geométricas 3D em perspectiva (`OfxImageEffectContextTransition`) |
+| **3D Transitions** | `transitions_3d` | `BulldogTransitions3d.ofx.bundle` | 10 | Transições espaciais e geométricas 3D em perspectiva (`OfxImageEffectContextTransition`) |
 | **TrackerMan** | `tracker_man` | `BulldogTrackerMan.ofx.bundle` | 6 | Rastreamento planar temporal (IC-LK), transformações projetivas (*corner pin*), remoção por *clean plate*, estabilização e rotoscopia |
 | **Glass Brokers** | `glass_brokers` | `BulldogGlassBrokers.ofx.bundle` | 6 | Facetas 3D, fraturas, extrusões, refração e transições geométricas estilizadas |
 | **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | 15 | Estilização retrô/analógica (fita magnética, CRT, sinal, varredura, glitch), HUDs, motion graphics e transições estilizadas |

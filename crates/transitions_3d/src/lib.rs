@@ -19,7 +19,16 @@ use bulldog_core::{
     render_rows_parallel, safe_clamp_f32, safe_div_f32,
 };
 
+pub mod depth_dive;
+pub mod orbit_swap;
+pub mod panel_swing;
+pub mod prism_roll;
 pub mod scene;
+
+pub use depth_dive::{DEPTH_DIVE_ID, DepthDiveTransition};
+pub use orbit_swap::{ORBIT_SWAP_ID, OrbitSwapTransition};
+pub use panel_swing::{PANEL_SWING_ID, PanelSwingTransition};
+pub use prism_roll::{PRISM_ROLL_ID, PrismRollTransition};
 
 use scene::{
     ClipSource, PinholeCamera, Quad3D, Vec3, directional_shade, push_flip_tile, render_quads,
@@ -1218,6 +1227,10 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(SlatTurnTransition),
         Box::new(PageLiftTransition),
         Box::new(FoldAccordionTransition),
+        Box::new(PrismRollTransition),
+        Box::new(PanelSwingTransition),
+        Box::new(OrbitSwapTransition),
+        Box::new(DepthDiveTransition),
     ]
 }
 
@@ -1263,6 +1276,34 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(FoldAccordionTransition)
+    ),
+    (
+        TRANSITIONS_3D_PRISM_ROLL,
+        c"br.com.bulldog.complements.transitions_3d.prism_roll",
+        1,
+        0,
+        || Box::new(PrismRollTransition)
+    ),
+    (
+        TRANSITIONS_3D_PANEL_SWING,
+        c"br.com.bulldog.complements.transitions_3d.panel_swing",
+        1,
+        0,
+        || Box::new(PanelSwingTransition)
+    ),
+    (
+        TRANSITIONS_3D_ORBIT_SWAP,
+        c"br.com.bulldog.complements.transitions_3d.orbit_swap",
+        1,
+        0,
+        || Box::new(OrbitSwapTransition)
+    ),
+    (
+        TRANSITIONS_3D_DEPTH_DIVE,
+        c"br.com.bulldog.complements.transitions_3d.depth_dive",
+        1,
+        0,
+        || Box::new(DepthDiveTransition)
     ),
 );
 

@@ -5,6 +5,7 @@ members = [
     "crates/bulldog_gpu",
     "crates/bulldog_ofx",
     "crates/bulldog_packager",
+    "crates/bulldog_studio",
     "crates/continuus",
     "crates/sapphirus",
     "crates/dulcia_nitentia",

@@ -28,6 +28,20 @@ A coleção conta atualmente com **152 plug-ins ativos** distribuídos nas **9 s
 
 Consulte a lista completa de plug-ins implementados, contextos, comportamento de RoD/RoI, `IsIdentity` e identificadores OpenFX em [`CATALOG.md`](CATALOG.md).
 
+## Experiência de Uso em Dois Níveis (Viewport OFX + Bulldog Studio)
+
+- **Nível 1 — Interação Direta no Monitor do NLE (`OfxInteractSuiteV1`):** todos os plug-ins com parâmetros `Point2D` expõem handles arrastáveis diretamente no viewport de hosts OpenFX 1.4 compatíveis, sem abrir janela separada. Plug-ins espaciais dedicados (`poly_matte`, `wire_erase`, `clone_patch`, `planar_tracker`, `corner_insert`, `mesh_warp`, `route_trace`, `callout_tag` e `spotlight_beam`) desenham polígonos, guias tracejadas, quadros 4-pontos e vetores diretamente sobre o quadro.
+- **Nível 2 — Janela Própria Nativa (`bulldog_studio`):** aplicativo desktop nativo em Rust (`winit` + `wgpu` + `egui`, sem Electron/webview) executado em **processo isolado** para nunca comprometer a estabilidade do NLE. Inclui navegador dos 152 plug-ins, construtor de cadeias multi-efeitos (`.bdstack` com *enable*, *solo* e reordenação), canvas interativo com os mesmos handles vetoriais, *Split A/B*, escopos de vídeo ao vivo, timeline e ponte de sessão IPC (`--session <arquivo>`) para devolver presets editados ao host.
+
+```bash
+# Abrir o Bulldog Studio standalone (construtor de Looks, Roto, Rotas, Títulos e Transições 3D)
+cargo run --release -p bulldog_studio
+
+# Abrir diretamente em um plug-in ou sessão IPC de host
+cargo run --release -p bulldog_studio -- --plugin br.com.bulldog.complements.tracker_man.poly_matte
+cargo run --release -p bulldog_studio -- --session caminho/para/sessao.bdsession
+```
+
 ## Matriz de Hosts e Plataformas
 
 | Host / Ambiente | Plataforma | Status | Observações |

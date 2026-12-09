@@ -1,0 +1,29 @@
+[package]
+name = "bulldog_studio"
+description = "Native Rust companion studio window for Bulldog Complements (multi-effect stack builder, interactive viewport handles, title layout, and live scopes)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+egui = { version = "0.32", default-features = false, features = ["default_fonts"] }
+egui-wgpu = { version = "0.32", default-features = false, features = ["winit"] }
+egui-winit = { version = "0.32", default-features = false, features = ["x11", "wayland"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
+wgpu = { workspace = true }
+pollster = { workspace = true }
+bulldog_core = { workspace = true }
+continuus = { workspace = true }
+sapphirus = { workspace = true }
+dulcia_nitentia = { workspace = true }
+caeruleus_nebulosus = { workspace = true }
+transitions_3d = { workspace = true }
+tracker_man = { workspace = true }
+glass_brokers = { workspace = true }
+universum = { workspace = true }
+particulae_legales = { workspace = true }
+
+[lints]
+workspace = true

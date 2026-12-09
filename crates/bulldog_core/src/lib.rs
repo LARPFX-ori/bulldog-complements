@@ -24,6 +24,7 @@ pub mod param;
 pub mod plugin;
 pub mod preset;
 pub mod render;
+pub mod studio;
 
 pub use abort::{AbortCheck, AtomicAbort, NeverAbort};
 pub use backend::{BackendKind, ComputeBackend};
@@ -52,4 +53,9 @@ pub use preset::{EffectPreset, MAX_PRESET_BYTES, MAX_PRESET_PARAMS, PRESET_FORMA
 pub use render::{
     HostAuxImage, HostRenderInputs, HostTemporalImage, RenderOutcome, render_effect_safe,
     render_rows_parallel,
+};
+pub use studio::{
+    MAX_STUDIO_FILE_BYTES, MAX_STUDIO_NODES, STUDIO_BIN_ENV, STUDIO_SESSION_VERSION,
+    STUDIO_STACK_VERSION, StudioRenderSource, StudioSession, StudioStack, StudioStackNode,
+    compose_split_comparison, discover_studio_binary, launch_studio_session,
 };

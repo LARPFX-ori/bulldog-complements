@@ -551,6 +551,15 @@ fn parse_spdx_atom(tokens: &[String], pos: &mut usize) -> bool {
         }
     } else {
         *pos += 1;
+        // Handle SPDX `WITH <exception-id>` clauses so trailing `OR MIT` / `OR Apache-2.0`
+        // branches still parse cleanly without loosening the allowlist.
+        if tokens.get(*pos).map(String::as_str) == Some("WITH") {
+            *pos += 1;
+            if *pos < tokens.len() {
+                *pos += 1;
+            }
+            return false;
+        }
         ALLOWED_SPDX.contains(&tok.as_str())
     }
 }
@@ -761,6 +770,12 @@ mod tests {
             "(MIT OR Apache-2.0) AND BSD-3-Clause"
         ));
         assert!(is_spdx_expression_allowed("Unlicense OR MIT"));
+        assert!(is_spdx_expression_allowed(
+            "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+        ));
+        assert!(!is_spdx_expression_allowed(
+            "Apache-2.0 WITH LLVM-exception"
+        ));
         assert!(!is_spdx_expression_allowed("GPL-3.0-only"));
         assert!(!is_spdx_expression_allowed("MIT AND GPL-2.0-only"));
         assert!(!is_spdx_expression_allowed(""));

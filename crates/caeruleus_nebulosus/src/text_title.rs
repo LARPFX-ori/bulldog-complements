@@ -32,7 +32,7 @@ type Seg = (f32, f32, f32, f32);
 
 /// Clean-room original geometric vector segments in `[0..1] x [0..1]` cell space
 /// (`y = 0` baseline, `y = 1` cap height).
-fn vector_glyph_segments(ch: char) -> &'static [Seg] {
+pub(crate) fn vector_glyph_segments(ch: char) -> &'static [Seg] {
     match ch.to_ascii_uppercase() {
         'A' => &[
             (0.08, 0.0, 0.5, 1.0),

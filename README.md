@@ -10,21 +10,21 @@ Coleção open-source de plug-ins nativos **OpenFX (OFX 1.4)** de efeitos visuai
 - **Desempenho em Qualquer Hardware:** Paralelismo seguro por linhas com `rayon`, pool de buffers reutilizáveis por instância, cancelamento cooperativo (`OfxAbort`) e backend GPU opcional `bulldog_gpu` (`wgpu`/WGSL) com fallback automático obrigatório em CPU.
 - **Um `.ofx.bundle` por Suíte:** Identificadores OpenFX sob o namespace `br.com.bulldog.complements.*`.
 
-## Suítes da Coleção (117 Plug-ins OpenFX 1.4)
+## Suítes da Coleção (121 Plug-ins OpenFX 1.4)
 
-A coleção conta atualmente com **117 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
+A coleção conta atualmente com **121 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
 
 | Suíte | Crate | Bundle OpenFX | Plug-ins | Domínio |
 | --- | --- | --- | :-: | --- |
 | **Continuus** | `continuus` | `BulldogContinuus.ofx.bundle` | 19 | Acabamento, pintura Kuwahara, desfoque por canal, mediana, difference matte, estilização, distorção, restauração, efeitos temporais, refinamento de matte e compositing multiuso |
 | **Sapphirus** | `sapphirus` | `BulldogSapphirus.ofx.bundle` | 14 | Óptica de precisão, streaks anamórficos, split diopter, glows HDR, bokeh poligonal, difusão mist, light sweep, pixel sort, lens flares procedurais, aberração cromática e luz volumétrica |
 | **Dulcia Nitentia** | `dulcia_nitentia` | `BulldogDulciaNitentia.ofx.bundle` | 15 | Color grading, janela de película 8/16/35mm, limitador broadcast safe, separação quente/frio, LUTs `.cube`, denoise temporal, emulação de película, curvas tonais, halation, vinhetas ópticas e grão fotoquímico dedicado |
-| **Caeruleus Nebulosus** | `caeruleus_nebulosus` | `BulldogCaeruleusNebulosus.ofx.bundle` | 13 | Utilitários de produção, gradientes, máscara de privacidade, guias broadcast, grade mosaico, mattes/enquadramento, split-screen, gerador de títulos e PiP |
+| **Caeruleus Nebulosus** | `caeruleus_nebulosus` | `BulldogCaeruleusNebulosus.ofx.bundle` | 15 | Utilitários de produção, transformação cinética, lower-third, gradientes, máscara de privacidade, guias broadcast, grade mosaico, mattes/enquadramento, split-screen, gerador de títulos e PiP |
 | **3D Transitions** | `transitions_3d` | `BulldogTransitions3d.ofx.bundle` | 10 | Transições espaciais e geométricas 3D em perspectiva (`OfxImageEffectContextTransition`) |
 | **TrackerMan** | `tracker_man` | `BulldogTrackerMan.ofx.bundle` | 6 | Rastreamento planar temporal (IC-LK), transformações projetivas (*corner pin*), remoção por *clean plate*, estabilização e rotoscopia |
 | **Glass Brokers** | `glass_brokers` | `BulldogGlassBrokers.ofx.bundle` | 9 | Facetas 3D, vidro fosco, extrusão 2.5D, warp polar, fraturas, refração e transições geométricas estilizadas |
 | **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | 23 | Estilização retrô/analógica (fita magnética, película gasta, papel stop-motion, CRT, holograma, retícula halftone, sinal, glitch), HUDs, motion graphics e transições cinematográficas/editoriais |
-| **Particulae Legales** | `particulae_legales` | `BulldogParticulaeLegales.ofx.bundle` | 8 | Sistemas determinísticos de partículas procedurais (brasas, fumaça, faíscas, bokeh, névoa 2.5D, constelações e cáusticas) |
+| **Particulae Legales** | `particulae_legales` | `BulldogParticulaeLegales.ofx.bundle` | 10 | Sistemas determinísticos de partículas procedurais (brasas, fumaça, faíscas, bokeh, névoa 2.5D, constelações, cáusticas, malha 3D e ondas luminosas) |
 
 Consulte a lista completa de plug-ins implementados, contextos, comportamento de RoD/RoI, `IsIdentity` e identificadores OpenFX em [`CATALOG.md`](CATALOG.md).
 

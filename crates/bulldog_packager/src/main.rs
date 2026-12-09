@@ -18,7 +18,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use bulldog_core::EffectDescriptor;
+use bulldog_core::{
+    CURRENT_PACKAGE_VERSION, DEFAULT_UPDATE_REPO, EffectDescriptor, check_for_updates,
+};
 use bulldog_ofx::validate_suite;
 
 struct SuiteBundleSpec {
@@ -100,6 +102,7 @@ fn main() -> ExitCode {
         "package" => run_package(args.get(1..).unwrap_or(&[])),
         "validate-catalog" => run_validate_catalog(),
         "check-licenses" => run_check_licenses(),
+        "check-updates" => run_check_updates(args.get(1..).unwrap_or(&[])),
         "render-previews" => previews::run_render_previews(args.get(1..).unwrap_or(&[])),
         "help" | "--help" | "-h" => {
             print_usage();
@@ -125,6 +128,7 @@ fn print_usage() {
            bulldog_packager package [--profile debug|release] [--out-dir <path>]\n\
            bulldog_packager validate-catalog\n\
            bulldog_packager check-licenses\n\
+           bulldog_packager check-updates [--repo <owner/name>] [--current <x.y.z>]\n\
            bulldog_packager render-previews [--out-dir <path>]"
     );
 }
@@ -141,6 +145,44 @@ fn all_suite_descriptors() -> Vec<EffectDescriptor> {
     all.extend(universum::suite_descriptors());
     all.extend(particulae_legales::suite_descriptors());
     all
+}
+
+fn run_check_updates(args: &[String]) -> Result<(), String> {
+    let mut repo = DEFAULT_UPDATE_REPO.to_owned();
+    let mut current = CURRENT_PACKAGE_VERSION.to_owned();
+    let mut idx = 0usize;
+    while let Some(arg) = args.get(idx) {
+        match arg.as_str() {
+            "--repo" => {
+                let next = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "--repo requires <owner/name>".to_owned())?;
+                repo = next.clone();
+                idx += 2;
+            }
+            "--current" => {
+                let next = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "--current requires a SemVer version".to_owned())?;
+                current = next.clone();
+                idx += 2;
+            }
+            other => {
+                return Err(format!("unknown check-updates argument '{other}'"));
+            }
+        }
+    }
+
+    let status = check_for_updates(&repo, &current).map_err(|err| err.to_string())?;
+    println!("{}", status.summary_line());
+    let latest = status.latest();
+    if !latest.published_at.is_empty() {
+        println!("Published: {}", latest.published_at);
+    }
+    if !latest.notes_summary.is_empty() {
+        println!("Notes: {}", latest.notes_summary);
+    }
+    Ok(())
 }
 
 fn run_validate_catalog() -> Result<(), String> {

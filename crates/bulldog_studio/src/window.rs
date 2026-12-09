@@ -300,7 +300,10 @@ impl ApplicationHandler for StudioWindowRunner {
                     event_loop.exit();
                     return;
                 }
-                if self.app_state.playing || self.app_state.dirty {
+                if self.app_state.playing
+                    || self.app_state.dirty
+                    || self.app_state.is_checking_updates()
+                {
                     gpu.window.request_redraw();
                 }
             }
@@ -310,7 +313,10 @@ impl ApplicationHandler for StudioWindowRunner {
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
         if let Some(gpu) = self.gpu.as_ref() {
-            if self.app_state.playing || self.app_state.dirty {
+            if self.app_state.playing
+                || self.app_state.dirty
+                || self.app_state.is_checking_updates()
+            {
                 gpu.window.request_redraw();
             }
         }

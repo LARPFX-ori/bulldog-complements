@@ -14,8 +14,8 @@
 use std::path::Path;
 
 use bulldog_core::{
-    HandleShape, OverlayDrawCmd, ParamKind, ParamValue, StringParamMode, safe_clamp_f32,
-    safe_clamp_f64, subdivide_dashed_segment,
+    CURRENT_PACKAGE_VERSION, HandleShape, OverlayDrawCmd, ParamKind, ParamValue, StringParamMode,
+    UpdateStatus, open_release_url, safe_clamp_f32, safe_clamp_f64, subdivide_dashed_segment,
 };
 use egui::{
     Color32, ColorImage, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, TextureHandle,
@@ -24,7 +24,7 @@ use egui::{
 
 use crate::catalog::{SUITE_FILTERS, WorkspaceTemplate};
 use crate::plates::TestPlateKind;
-use crate::state::{PreviewResolution, StudioAppState};
+use crate::state::{PreviewResolution, StudioAppState, UpdateCheckUiState};
 
 const ACCENT_AMBER: Color32 = Color32::from_rgb(242, 184, 46);
 const ACCENT_GREEN: Color32 = Color32::from_rgb(66, 196, 118);
@@ -74,6 +74,7 @@ impl StudioUiRenderer {
 
     /// Draws the complete `bulldog_studio` workspace for one frame.
     pub fn draw(&mut self, ctx: &egui::Context, state: &mut StudioAppState) {
+        let _ = state.poll_update_check();
         if state.dirty || self.preview_texture.is_none() {
             if let Err(err) = state.render_preview_if_dirty() {
                 state.status_message = format!("Render error: {err}");
@@ -100,6 +101,7 @@ impl StudioUiRenderer {
         draw_left_panel(ctx, state);
         draw_right_inspector(ctx, state);
         draw_center_viewport(ctx, state, self.preview_texture.as_ref());
+        draw_update_dialog(ctx, state);
     }
 }
 
@@ -191,8 +193,146 @@ fn draw_top_bar(ctx: &egui::Context, state: &mut StudioAppState) {
                         }
                     }
                 }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let checking = state.is_checking_updates();
+                    let label = if checking {
+                        "Checking..."
+                    } else {
+                        "Check Updates"
+                    };
+                    if ui
+                        .add_enabled(!checking, egui::Button::new(label))
+                        .on_hover_text(format!(
+                            "Current version v{CURRENT_PACKAGE_VERSION} — check GitHub Releases"
+                        ))
+                        .clicked()
+                    {
+                        state.start_update_check();
+                    }
+
+                    match &state.update_state {
+                        UpdateCheckUiState::Completed(UpdateStatus::UpdateAvailable {
+                            latest,
+                            ..
+                        }) => {
+                            let badge = egui::Button::new(
+                                RichText::new(format!("Update {}", latest.tag_name))
+                                    .strong()
+                                    .color(Color32::BLACK),
+                            )
+                            .fill(ACCENT_AMBER);
+                            if ui.add(badge).clicked() {
+                                state.update_dialog_open = true;
+                            }
+                        }
+                        UpdateCheckUiState::Completed(UpdateStatus::UpToDate {
+                            current, ..
+                        }) => {
+                            ui.label(
+                                RichText::new(format!("v{current} OK"))
+                                    .small()
+                                    .color(ACCENT_GREEN),
+                            );
+                        }
+                        UpdateCheckUiState::Completed(UpdateStatus::AheadOfLatest {
+                            current,
+                            ..
+                        }) => {
+                            ui.label(
+                                RichText::new(format!("v{current} dev"))
+                                    .small()
+                                    .color(Color32::from_rgb(130, 195, 255)),
+                            );
+                        }
+                        UpdateCheckUiState::Failed(err) => {
+                            ui.label(
+                                RichText::new("Update check failed")
+                                    .small()
+                                    .color(Color32::from_rgb(235, 130, 110)),
+                            )
+                            .on_hover_text(err);
+                        }
+                        UpdateCheckUiState::Idle | UpdateCheckUiState::Checking => {}
+                    }
+                });
             });
         });
+}
+
+fn draw_update_dialog(ctx: &egui::Context, state: &mut StudioAppState) {
+    if !state.update_dialog_open {
+        return;
+    }
+    let UpdateCheckUiState::Completed(UpdateStatus::UpdateAvailable { current, latest }) =
+        &state.update_state
+    else {
+        state.update_dialog_open = false;
+        return;
+    };
+
+    let current_ver = current.to_string();
+    let tag_name = latest.tag_name.clone();
+    let release_title = latest.name.clone();
+    let published_at = latest.published_at.clone();
+    let notes_summary = latest.notes_summary.clone();
+    let html_url = latest.html_url.clone();
+
+    let mut keep_open = true;
+    egui::Window::new("Bulldog Complements — Update Available")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .open(&mut keep_open)
+        .show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(
+                RichText::new(format!("{release_title} ({tag_name})"))
+                    .strong()
+                    .color(ACCENT_AMBER)
+                    .size(15.0),
+            );
+            ui.label(format!("Installed version: v{current_ver}"));
+            if !published_at.is_empty() {
+                ui.label(
+                    RichText::new(format!("Published: {published_at}"))
+                        .small()
+                        .color(Color32::from_rgb(165, 175, 190)),
+                );
+            }
+            if !notes_summary.is_empty() {
+                ui.add_space(6.0);
+                ui.label(notes_summary);
+            }
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(&html_url)
+                    .monospace()
+                    .small()
+                    .color(Color32::from_rgb(130, 195, 255)),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let open_btn = egui::Button::new(
+                    RichText::new("Open Release Page")
+                        .strong()
+                        .color(Color32::BLACK),
+                )
+                .fill(ACCENT_GREEN);
+                if ui.add(open_btn).clicked() {
+                    if let Err(err) = open_release_url(&html_url) {
+                        state.status_message = format!("Could not open browser: {err}");
+                    }
+                }
+                if ui.button("Close").clicked() {
+                    state.update_dialog_open = false;
+                }
+            });
+        });
+
+    if !keep_open {
+        state.update_dialog_open = false;
+    }
 }
 
 fn draw_bottom_timeline(ctx: &egui::Context, state: &mut StudioAppState) {

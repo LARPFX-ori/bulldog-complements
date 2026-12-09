@@ -5,14 +5,15 @@
 //! deterministically in headless CI without requiring a display server.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Instant;
 
 use bulldog_core::{
     AuxFrame, BackendKind, BufferPool, ColorSpace, CoreError, CoreResult, EffectDescriptor,
     EffectPreset, LinearFrame, NeverAbort, OverlayDrawCmd, OverlayMotionResult, OverlaySession,
     OverlaySpec, ParamSet, ParamValue, PreMultiplication, RectD, RectI, RenderContext,
-    RenderInputs, StudioRenderSource, StudioSession, StudioStack, compose_split_comparison,
-    safe_clamp_f32,
+    RenderInputs, StudioRenderSource, StudioSession, StudioStack, UpdateStatus,
+    check_default_updates, compose_split_comparison, safe_clamp_f32,
 };
 
 use crate::catalog::{StudioCatalog, WorkspaceTemplate};
@@ -50,6 +51,15 @@ impl PreviewResolution {
     }
 }
 
+/// Non-blocking UI state for the opt-in GitHub Releases update checker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCheckUiState {
+    Idle,
+    Checking,
+    Completed(UpdateStatus),
+    Failed(String),
+}
+
 /// Complete mutable state of `bulldog_studio`.
 #[derive(Debug)]
 pub struct StudioAppState {
@@ -79,6 +89,9 @@ pub struct StudioAppState {
     pub cached_size: (u32, u32),
     pub last_render_ms: f32,
     pub request_close: bool,
+    pub update_state: UpdateCheckUiState,
+    pub update_dialog_open: bool,
+    update_rx: Option<Receiver<CoreResult<UpdateStatus>>>,
     plate_primary: Option<LinearFrame>,
     plate_secondary: Option<LinearFrame>,
     last_rendered_linear: Option<LinearFrame>,
@@ -125,10 +138,76 @@ impl StudioAppState {
             cached_size: (0, 0),
             last_render_ms: 0.0,
             request_close: false,
+            update_state: UpdateCheckUiState::Idle,
+            update_dialog_open: false,
+            update_rx: None,
             plate_primary: None,
             plate_secondary: None,
             last_rendered_linear: None,
             pool: BufferPool::new(),
+        }
+    }
+
+    /// Starts an asynchronous, non-blocking check against GitHub Releases.
+    pub fn start_update_check(&mut self) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        self.update_state = UpdateCheckUiState::Checking;
+        self.status_message = "Checking GitHub Releases for updates...".to_owned();
+        if std::thread::Builder::new()
+            .name("bulldog-update-check".to_owned())
+            .spawn(move || {
+                let res = check_default_updates();
+                let _ = tx.send(res);
+            })
+            .is_err()
+        {
+            self.update_rx = None;
+            let msg = "failed to spawn background update thread".to_owned();
+            self.status_message = msg.clone();
+            self.update_state = UpdateCheckUiState::Failed(msg);
+        }
+    }
+
+    /// Returns `true` while a background update check is in flight.
+    #[must_use]
+    pub fn is_checking_updates(&self) -> bool {
+        self.update_rx.is_some()
+    }
+
+    /// Polls the background update channel without blocking the UI thread.
+    pub fn poll_update_check(&mut self) -> bool {
+        let Some(rx) = self.update_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(status)) => {
+                self.update_rx = None;
+                self.status_message = status.summary_line();
+                if status.is_update_available() {
+                    self.update_dialog_open = true;
+                }
+                self.update_state = UpdateCheckUiState::Completed(status);
+                true
+            }
+            Ok(Err(err)) => {
+                self.update_rx = None;
+                let msg = err.to_string();
+                self.status_message = format!("Update check: {msg}");
+                self.update_state = UpdateCheckUiState::Failed(msg);
+                true
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                self.update_rx = None;
+                let msg = "update check worker disconnected".to_owned();
+                self.status_message = msg.clone();
+                self.update_state = UpdateCheckUiState::Failed(msg);
+                true
+            }
         }
     }
 

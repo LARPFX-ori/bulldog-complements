@@ -21,6 +21,7 @@ pub mod leak_dissolve;
 pub mod lens_zoom_cut;
 pub mod mosaic_cut;
 pub mod paper_rip;
+pub mod paper_texture;
 pub mod tape_decay;
 pub use elastic_slide::{ELASTIC_SLIDE_ID, ElasticSlideTransition};
 pub use film_burn_cut::{FILM_BURN_CUT_ID, FilmBurnCutTransition};
@@ -33,6 +34,7 @@ pub use leak_dissolve::{LEAK_DISSOLVE_ID, LeakDissolveTransition};
 pub use lens_zoom_cut::{LENS_ZOOM_CUT_ID, LensZoomCutTransition};
 pub use mosaic_cut::{MOSAIC_CUT_ID, MosaicCutTransition};
 pub use paper_rip::{PAPER_RIP_ID, PaperRipTransition};
+pub use paper_texture::{PAPER_TEXTURE_ID, PaperTextureEffect};
 pub use tape_decay::{TAPE_DECAY_ID, TapeDecayEffect};
 
 use core::f32::consts::{PI, TAU};
@@ -2441,6 +2443,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(ElasticSlideTransition),
         Box::new(PaperRipTransition),
         Box::new(InkBleedCutTransition),
+        Box::new(PaperTextureEffect),
     ]
 }
 
@@ -2598,6 +2601,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(InkBleedCutTransition)
+    ),
+    (
+        UNIVERSUM_PAPER_TEXTURE,
+        c"br.com.bulldog.complements.universum.paper_texture",
+        1,
+        0,
+        || Box::new(PaperTextureEffect)
     ),
 );
 

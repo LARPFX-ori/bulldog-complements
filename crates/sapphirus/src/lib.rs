@@ -10,16 +10,20 @@
     clippy::unreachable
 )]
 
+pub mod anamorphic_streak;
 pub mod atmosphere_mist;
 pub mod edge_glow;
 pub mod lens_bokeh;
 pub mod light_sweep;
 pub mod pixel_sort;
+pub mod split_diopter;
+pub use anamorphic_streak::{ANAMORPHIC_STREAK_ID, AnamorphicStreakEffect};
 pub use atmosphere_mist::{ATMOSPHERE_MIST_ID, AtmosphereMistEffect};
 pub use edge_glow::{EDGE_GLOW_ID, EdgeGlowEffect};
 pub use lens_bokeh::{LENS_BOKEH_ID, LensBokehEffect};
 pub use light_sweep::{LIGHT_SWEEP_ID, LightSweepEffect};
 pub use pixel_sort::{PIXEL_SORT_ID, PixelSortEffect};
+pub use split_diopter::{SPLIT_DIOPTER_ID, SplitDiopterEffect};
 
 use core::f32::consts::TAU;
 
@@ -2158,6 +2162,8 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(LightSweepEffect),
         Box::new(AtmosphereMistEffect),
         Box::new(PixelSortEffect),
+        Box::new(AnamorphicStreakEffect),
+        Box::new(SplitDiopterEffect),
     ]
 }
 
@@ -2245,6 +2251,20 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(PixelSortEffect)
+    ),
+    (
+        SAPPHIRUS_ANAMORPHIC_STREAK,
+        c"br.com.bulldog.complements.sapphirus.anamorphic_streak",
+        1,
+        0,
+        || Box::new(AnamorphicStreakEffect)
+    ),
+    (
+        SAPPHIRUS_SPLIT_DIOPTER,
+        c"br.com.bulldog.complements.sapphirus.split_diopter",
+        1,
+        0,
+        || Box::new(SplitDiopterEffect)
     ),
 );
 

@@ -37,9 +37,10 @@ Consulte a lista completa de plug-ins implementados, contextos, comportamento de
 # Abrir o Bulldog Studio standalone (construtor de Looks, Roto, Rotas, Títulos e Transições 3D)
 cargo run --release -p bulldog_studio
 
-# Abrir diretamente em um plug-in ou sessão IPC de host
+# Abrir diretamente em um plug-in, sessão IPC ou verificar atualizações
 cargo run --release -p bulldog_studio -- --plugin br.com.bulldog.complements.tracker_man.poly_matte
 cargo run --release -p bulldog_studio -- --session caminho/para/sessao.bdsession
+cargo run --release -p bulldog_studio -- --check-updates
 ```
 
 ## Matriz de Hosts e Plataformas
@@ -65,9 +66,10 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# Auditoria de catálogo e licenças SPDX
+# Auditoria de catálogo, licenças SPDX e verificação de atualizações (opt-in via GitHub Releases)
 cargo run -p bulldog_packager -- validate-catalog
 cargo run -p bulldog_packager -- check-licenses
+cargo run -p bulldog_packager -- check-updates
 
 # Build release e empacotamento dos 9 bundles .ofx.bundle em dist/
 cargo build --workspace --release

@@ -14,6 +14,7 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use bulldog_core::check_default_updates;
 use bulldog_studio::state::StudioAppState;
 use bulldog_studio::window::run_native_window;
 
@@ -33,6 +34,7 @@ fn run_cli() -> Result<(), String> {
     let mut stack_path: Option<PathBuf> = None;
     let mut plugin_id: Option<String> = None;
     let mut headless_smoke = false;
+    let mut check_updates = false;
 
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
@@ -43,6 +45,10 @@ fn run_cli() -> Result<(), String> {
             }
             "--headless-smoke" => {
                 headless_smoke = true;
+                idx += 1;
+            }
+            "--check-updates" => {
+                check_updates = true;
                 idx += 1;
             }
             "--session" => {
@@ -78,6 +84,15 @@ fn run_cli() -> Result<(), String> {
         return Ok(());
     }
 
+    if check_updates {
+        let status = check_default_updates().map_err(|err| err.to_string())?;
+        println!("{}", status.summary_line());
+        if !status.latest().notes_summary.is_empty() {
+            println!("Notes: {}", status.latest().notes_summary);
+        }
+        return Ok(());
+    }
+
     let mut state = StudioAppState::new_default();
     if let Some(path) = session_path {
         state
@@ -105,6 +120,7 @@ fn print_usage() {
            bulldog_studio --plugin <plugin_id>    Open directly on a specific OpenFX plugin\n\
            bulldog_studio --stack <path>          Load a saved .bdstack multi-effect chain\n\
            bulldog_studio --session <path>        Open an NLE handoff session (Apply returns edits)\n\
+           bulldog_studio --check-updates         Check GitHub Releases for a newer version\n\
            bulldog_studio --headless-smoke        Run deterministic headless render + handle test"
     );
 }

@@ -25,6 +25,7 @@ pub mod plugin;
 pub mod preset;
 pub mod render;
 pub mod studio;
+pub mod update;
 
 pub use abort::{AbortCheck, AtomicAbort, NeverAbort};
 pub use backend::{BackendKind, ComputeBackend};
@@ -58,4 +59,10 @@ pub use studio::{
     MAX_STUDIO_FILE_BYTES, MAX_STUDIO_NODES, STUDIO_BIN_ENV, STUDIO_SESSION_VERSION,
     STUDIO_STACK_VERSION, StudioRenderSource, StudioSession, StudioStack, StudioStackNode,
     compose_split_comparison, discover_studio_binary, launch_studio_session,
+};
+pub use update::{
+    CURRENT_PACKAGE_VERSION, DEFAULT_UPDATE_REPO, MAX_RELEASE_JSON_BYTES, ReleaseInfo, SemVer,
+    UPDATE_TIMEOUT_SECS, UpdateStatus, check_default_updates, check_for_updates, compare_release,
+    is_safe_github_release_url, open_release_url, parse_github_release_json,
+    releases_latest_api_url, validate_repo_slug,
 };

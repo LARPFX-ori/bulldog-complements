@@ -10,7 +10,15 @@
     clippy::unreachable
 )]
 
+pub mod film_burn_cut;
+pub mod flash_dissolve;
+pub mod leak_dissolve;
+pub mod mosaic_cut;
 pub mod tape_decay;
+pub use film_burn_cut::{FILM_BURN_CUT_ID, FilmBurnCutTransition};
+pub use flash_dissolve::{FLASH_DISSOLVE_ID, FlashDissolveTransition};
+pub use leak_dissolve::{LEAK_DISSOLVE_ID, LeakDissolveTransition};
+pub use mosaic_cut::{MOSAIC_CUT_ID, MosaicCutTransition};
 pub use tape_decay::{TAPE_DECAY_ID, TapeDecayEffect};
 
 use core::f32::consts::{PI, TAU};
@@ -2408,6 +2416,10 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(CrtDisplayEffect),
         Box::new(HudRingsEffect),
         Box::new(TapeDecayEffect),
+        Box::new(FlashDissolveTransition),
+        Box::new(FilmBurnCutTransition),
+        Box::new(MosaicCutTransition),
+        Box::new(LeakDissolveTransition),
     ]
 }
 
@@ -2488,6 +2500,34 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(TapeDecayEffect)
+    ),
+    (
+        UNIVERSUM_FLASH_DISSOLVE,
+        c"br.com.bulldog.complements.universum.flash_dissolve",
+        1,
+        0,
+        || Box::new(FlashDissolveTransition)
+    ),
+    (
+        UNIVERSUM_FILM_BURN_CUT,
+        c"br.com.bulldog.complements.universum.film_burn_cut",
+        1,
+        0,
+        || Box::new(FilmBurnCutTransition)
+    ),
+    (
+        UNIVERSUM_MOSAIC_CUT,
+        c"br.com.bulldog.complements.universum.mosaic_cut",
+        1,
+        0,
+        || Box::new(MosaicCutTransition)
+    ),
+    (
+        UNIVERSUM_LEAK_DISSOLVE,
+        c"br.com.bulldog.complements.universum.leak_dissolve",
+        1,
+        0,
+        || Box::new(LeakDissolveTransition)
     ),
 );
 

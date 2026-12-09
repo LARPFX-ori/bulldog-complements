@@ -10,6 +10,7 @@
     clippy::unreachable
 )]
 
+pub mod codec_corrupt;
 pub mod elastic_slide;
 pub mod film_burn_cut;
 pub mod film_wear;
@@ -22,7 +23,9 @@ pub mod lens_zoom_cut;
 pub mod mosaic_cut;
 pub mod paper_rip;
 pub mod paper_texture;
+pub mod strobe_cut;
 pub mod tape_decay;
+pub use codec_corrupt::{CODEC_CORRUPT_ID, CodecCorruptEffect};
 pub use elastic_slide::{ELASTIC_SLIDE_ID, ElasticSlideTransition};
 pub use film_burn_cut::{FILM_BURN_CUT_ID, FilmBurnCutTransition};
 pub use film_wear::{FILM_WEAR_ID, FilmWearEffect};
@@ -35,6 +38,7 @@ pub use lens_zoom_cut::{LENS_ZOOM_CUT_ID, LensZoomCutTransition};
 pub use mosaic_cut::{MOSAIC_CUT_ID, MosaicCutTransition};
 pub use paper_rip::{PAPER_RIP_ID, PaperRipTransition};
 pub use paper_texture::{PAPER_TEXTURE_ID, PaperTextureEffect};
+pub use strobe_cut::{STROBE_CUT_ID, StrobeCutTransition};
 pub use tape_decay::{TAPE_DECAY_ID, TapeDecayEffect};
 
 use core::f32::consts::{PI, TAU};
@@ -2444,6 +2448,8 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(PaperRipTransition),
         Box::new(InkBleedCutTransition),
         Box::new(PaperTextureEffect),
+        Box::new(StrobeCutTransition),
+        Box::new(CodecCorruptEffect),
     ]
 }
 
@@ -2608,6 +2614,20 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(PaperTextureEffect)
+    ),
+    (
+        UNIVERSUM_STROBE_CUT,
+        c"br.com.bulldog.complements.universum.strobe_cut",
+        1,
+        0,
+        || Box::new(StrobeCutTransition)
+    ),
+    (
+        UNIVERSUM_CODEC_CORRUPT,
+        c"br.com.bulldog.complements.universum.codec_corrupt",
+        1,
+        0,
+        || Box::new(CodecCorruptEffect)
     ),
 );
 

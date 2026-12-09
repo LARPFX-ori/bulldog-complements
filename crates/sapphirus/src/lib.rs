@@ -16,14 +16,18 @@ pub mod edge_glow;
 pub mod lens_bokeh;
 pub mod light_sweep;
 pub mod pixel_sort;
+pub mod solarize_curve;
 pub mod split_diopter;
+pub mod spotlight_beam;
 pub use anamorphic_streak::{ANAMORPHIC_STREAK_ID, AnamorphicStreakEffect};
 pub use atmosphere_mist::{ATMOSPHERE_MIST_ID, AtmosphereMistEffect};
 pub use edge_glow::{EDGE_GLOW_ID, EdgeGlowEffect};
 pub use lens_bokeh::{LENS_BOKEH_ID, LensBokehEffect};
 pub use light_sweep::{LIGHT_SWEEP_ID, LightSweepEffect};
 pub use pixel_sort::{PIXEL_SORT_ID, PixelSortEffect};
+pub use solarize_curve::{SOLARIZE_CURVE_ID, SolarizeCurveEffect};
 pub use split_diopter::{SPLIT_DIOPTER_ID, SplitDiopterEffect};
+pub use spotlight_beam::{SPOTLIGHT_BEAM_ID, SpotlightBeamEffect};
 
 use core::f32::consts::TAU;
 
@@ -2164,6 +2168,8 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(PixelSortEffect),
         Box::new(AnamorphicStreakEffect),
         Box::new(SplitDiopterEffect),
+        Box::new(SolarizeCurveEffect),
+        Box::new(SpotlightBeamEffect),
     ]
 }
 
@@ -2265,6 +2271,20 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(SplitDiopterEffect)
+    ),
+    (
+        SAPPHIRUS_SOLARIZE_CURVE,
+        c"br.com.bulldog.complements.sapphirus.solarize_curve",
+        1,
+        0,
+        || Box::new(SolarizeCurveEffect)
+    ),
+    (
+        SAPPHIRUS_SPOTLIGHT_BEAM,
+        c"br.com.bulldog.complements.sapphirus.spotlight_beam",
+        1,
+        0,
+        || Box::new(SpotlightBeamEffect)
     ),
 );
 

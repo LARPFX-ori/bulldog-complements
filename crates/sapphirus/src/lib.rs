@@ -10,8 +10,14 @@
     clippy::unreachable
 )]
 
+pub mod atmosphere_mist;
+pub mod edge_glow;
 pub mod lens_bokeh;
+pub mod light_sweep;
+pub use atmosphere_mist::{ATMOSPHERE_MIST_ID, AtmosphereMistEffect};
+pub use edge_glow::{EDGE_GLOW_ID, EdgeGlowEffect};
 pub use lens_bokeh::{LENS_BOKEH_ID, LensBokehEffect};
+pub use light_sweep::{LIGHT_SWEEP_ID, LightSweepEffect};
 
 use core::f32::consts::TAU;
 
@@ -2146,6 +2152,9 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(ProceduralFlareEffect),
         Box::new(ElectricArcEffect),
         Box::new(LensBokehEffect),
+        Box::new(EdgeGlowEffect),
+        Box::new(LightSweepEffect),
+        Box::new(AtmosphereMistEffect),
     ]
 }
 
@@ -2205,6 +2214,27 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(LensBokehEffect)
+    ),
+    (
+        SAPPHIRUS_EDGE_GLOW,
+        c"br.com.bulldog.complements.sapphirus.edge_glow",
+        1,
+        0,
+        || Box::new(EdgeGlowEffect)
+    ),
+    (
+        SAPPHIRUS_LIGHT_SWEEP,
+        c"br.com.bulldog.complements.sapphirus.light_sweep",
+        1,
+        0,
+        || Box::new(LightSweepEffect)
+    ),
+    (
+        SAPPHIRUS_ATMOSPHERE_MIST,
+        c"br.com.bulldog.complements.sapphirus.atmosphere_mist",
+        1,
+        0,
+        || Box::new(AtmosphereMistEffect)
     ),
 );
 

@@ -13,9 +13,11 @@
 pub mod cube_lut;
 pub mod film_grain;
 pub mod temporal_denoise;
+pub mod warm_cool_balance;
 pub use cube_lut::{CUBE_LUT_ID, CubeLut, CubeLutEffect, CubeLutError};
 pub use film_grain::{FILM_GRAIN_ID, FilmGrainEffect};
 pub use temporal_denoise::{TEMPORAL_DENOISE_ID, TemporalDenoiseEffect};
+pub use warm_cool_balance::{WARM_COOL_BALANCE_ID, WarmCoolBalanceEffect};
 
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
@@ -1887,6 +1889,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(CubeLutEffect::default()),
         Box::new(TemporalDenoiseEffect),
         Box::new(FilmGrainEffect),
+        Box::new(WarmCoolBalanceEffect),
     ]
 }
 
@@ -1974,6 +1977,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(FilmGrainEffect)
+    ),
+    (
+        DULCIA_WARM_COOL_BALANCE,
+        c"br.com.bulldog.complements.dulcia_nitentia.warm_cool_balance",
+        1,
+        0,
+        || Box::new(WarmCoolBalanceEffect)
     ),
 );
 

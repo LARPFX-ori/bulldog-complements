@@ -10,6 +10,7 @@
     clippy::unreachable
 )]
 
+pub mod aerial_dehaze;
 pub mod broadcast_safe;
 pub mod channel_mixer;
 pub mod cube_lut;
@@ -18,6 +19,7 @@ pub mod film_grain;
 pub mod temporal_denoise;
 pub mod vintage_stock;
 pub mod warm_cool_balance;
+pub use aerial_dehaze::{AERIAL_DEHAZE_ID, AerialDehazeEffect};
 pub use broadcast_safe::{BROADCAST_SAFE_ID, BroadcastSafeEffect};
 pub use channel_mixer::{CHANNEL_MIXER_ID, ChannelMixerEffect};
 pub use cube_lut::{CUBE_LUT_ID, CubeLut, CubeLutEffect, CubeLutError};
@@ -1902,6 +1904,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(FilmGateEffect),
         Box::new(VintageStockEffect),
         Box::new(ChannelMixerEffect),
+        Box::new(AerialDehazeEffect),
     ]
 }
 
@@ -2024,6 +2027,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(ChannelMixerEffect)
+    ),
+    (
+        DULCIA_AERIAL_DEHAZE,
+        c"br.com.bulldog.complements.dulcia_nitentia.aerial_dehaze",
+        1,
+        0,
+        || Box::new(AerialDehazeEffect)
     ),
 );
 

@@ -19,6 +19,7 @@ pub mod lower_third;
 pub mod mirror_reflect;
 pub mod privacy_mask;
 pub mod quick_fix;
+pub mod route_trace;
 pub mod safe_guides;
 pub mod split_layout;
 pub mod text_title;
@@ -32,6 +33,7 @@ pub use lower_third::{LOWER_THIRD_ID, LowerThirdEffect};
 pub use mirror_reflect::{MIRROR_REFLECT_ID, MirrorReflectEffect};
 pub use privacy_mask::{PRIVACY_MASK_ID, PrivacyMaskEffect};
 pub use quick_fix::{QUICK_FIX_ID, QuickFixEffect};
+pub use route_trace::{ROUTE_TRACE_ID, RouteTraceEffect};
 pub use safe_guides::{SAFE_GUIDES_ID, SafeGuidesEffect};
 pub use split_layout::{SPLIT_LAYOUT_ID, SplitLayoutEffect};
 pub use text_title::{TEXT_TITLE_ID, TextTitleEffect};
@@ -1676,6 +1678,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(CalloutTagEffect),
         Box::new(DataCounterEffect),
         Box::new(VideoScopesEffect),
+        Box::new(RouteTraceEffect),
     ]
 }
 
@@ -1819,6 +1822,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(VideoScopesEffect)
+    ),
+    (
+        CAERULEUS_ROUTE_TRACE,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.route_trace",
+        1,
+        0,
+        || Box::new(RouteTraceEffect)
     ),
 );
 

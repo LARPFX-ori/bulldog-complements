@@ -14,12 +14,14 @@ pub mod clean_plate_fill;
 pub mod clone_patch;
 pub mod planar_tracker;
 pub mod poly_matte;
+pub mod rolling_shutter;
 pub mod surface_stabilize;
 pub mod wire_erase;
 pub use clean_plate_fill::{CLEAN_PLATE_FILL_ID, CleanPlateFillEffect};
 pub use clone_patch::{CLONE_PATCH_ID, ClonePatchEffect};
 pub use planar_tracker::{PLANAR_TRACKER_ID, PlanarTrackerEffect, estimate_planar_homography};
 pub use poly_matte::{POLY_MATTE_ID, PolyMatteEffect};
+pub use rolling_shutter::{ROLLING_SHUTTER_ID, RollingShutterEffect};
 pub use surface_stabilize::{SURFACE_STABILIZE_ID, SurfaceStabilizeEffect};
 pub use wire_erase::{WIRE_ERASE_ID, WireEraseEffect};
 
@@ -902,6 +904,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(WireEraseEffect),
         Box::new(ClonePatchEffect),
         Box::new(PolyMatteEffect),
+        Box::new(RollingShutterEffect),
     ]
 }
 
@@ -975,6 +978,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(PolyMatteEffect)
+    ),
+    (
+        TRACKER_MAN_ROLLING_SHUTTER,
+        c"br.com.bulldog.complements.tracker_man.rolling_shutter",
+        1,
+        0,
+        || Box::new(RollingShutterEffect)
     ),
 );
 

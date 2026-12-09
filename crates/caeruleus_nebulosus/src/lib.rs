@@ -10,6 +10,7 @@
     clippy::unreachable
 )]
 
+pub mod callout_tag;
 pub mod gradient_ramp;
 pub mod grid_mosaic;
 pub mod kinetic_transform;
@@ -20,6 +21,7 @@ pub mod quick_fix;
 pub mod safe_guides;
 pub mod split_layout;
 pub mod text_title;
+pub use callout_tag::{CALLOUT_TAG_ID, CalloutTagEffect};
 pub use gradient_ramp::{GRADIENT_RAMP_ID, GradientRampEffect};
 pub use grid_mosaic::{GRID_MOSAIC_ID, GridMosaicEffect};
 pub use kinetic_transform::{KINETIC_TRANSFORM_ID, KineticTransformEffect};
@@ -1667,6 +1669,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(LowerThirdEffect),
         Box::new(QuickFixEffect),
         Box::new(MirrorReflectEffect),
+        Box::new(CalloutTagEffect),
     ]
 }
 
@@ -1789,6 +1792,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(MirrorReflectEffect)
+    ),
+    (
+        CAERULEUS_CALLOUT_TAG,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.callout_tag",
+        1,
+        0,
+        || Box::new(CalloutTagEffect)
     ),
 );
 

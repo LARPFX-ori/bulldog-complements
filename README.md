@@ -10,20 +10,20 @@ Coleção open-source de plug-ins nativos **OpenFX (OFX 1.4)** de efeitos visuai
 - **Desempenho em Qualquer Hardware:** Paralelismo seguro por linhas com `rayon`, pool de buffers reutilizáveis por instância, cancelamento cooperativo (`OfxAbort`) e backend GPU opcional `bulldog_gpu` (`wgpu`/WGSL) com fallback automático obrigatório em CPU.
 - **Um `.ofx.bundle` por Suíte:** Identificadores OpenFX sob o namespace `br.com.bulldog.complements.*`.
 
-## Suítes da Coleção (133 Plug-ins OpenFX 1.4)
+## Suítes da Coleção (136 Plug-ins OpenFX 1.4)
 
-A coleção conta atualmente com **133 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
+A coleção conta atualmente com **136 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
 
 | Suíte | Crate | Bundle OpenFX | Plug-ins | Domínio |
 | --- | --- | --- | :-: | --- |
 | **Continuus** | `continuus` | `BulldogContinuus.ofx.bundle` | 19 | Acabamento, pintura Kuwahara, desfoque por canal, mediana, difference matte, estilização, distorção, restauração, efeitos temporais, refinamento de matte e compositing multiuso |
-| **Sapphirus** | `sapphirus` | `BulldogSapphirus.ofx.bundle` | 16 | Óptica de precisão, holofote 2.5D, solarização, streaks anamórficos, split diopter, glows HDR, bokeh poligonal, difusão mist, light sweep, pixel sort, lens flares e aberração cromática |
+| **Sapphirus** | `sapphirus` | `BulldogSapphirus.ofx.bundle` | 17 | Óptica de precisão, trilhas neon paramétricas, holofote 2.5D, solarização, streaks anamórficos, split diopter, glows HDR, bokeh poligonal, difusão mist, light sweep, pixel sort, lens flares e aberração cromática |
 | **Dulcia Nitentia** | `dulcia_nitentia` | `BulldogDulciaNitentia.ofx.bundle` | 17 | Color grading, perfis fotoquímicos, mixer RGB 3×3, janela de película 8/16/35mm, broadcast safe, separação quente/frio, LUTs `.cube`, denoise temporal, curvas tonais, halation, vinhetas e grão |
 | **Caeruleus Nebulosus** | `caeruleus_nebulosus` | `BulldogCaeruleusNebulosus.ofx.bundle` | 18 | Utilitários de produção, ajuste rápido, reflexo de piso, callout animado, transformação cinética, lower-third, gradientes, máscara de privacidade, guias broadcast, grade mosaico, mattes, split-screen, títulos e PiP |
 | **3D Transitions** | `transitions_3d` | `BulldogTransitions3d.ofx.bundle` | 10 | Transições espaciais e geométricas 3D em perspectiva (`OfxImageEffectContextTransition`) |
-| **TrackerMan** | `tracker_man` | `BulldogTrackerMan.ofx.bundle` | 6 | Rastreamento planar temporal (IC-LK), transformações projetivas (*corner pin*), remoção por *clean plate*, estabilização e rotoscopia |
+| **TrackerMan** | `tracker_man` | `BulldogTrackerMan.ofx.bundle` | 7 | Rastreamento planar temporal (IC-LK), estabilizador temporal de câmera com auto-zoom, transformações projetivas (*corner pin*), remoção por *clean plate* e deformação de malha |
 | **Glass Brokers** | `glass_brokers` | `BulldogGlassBrokers.ofx.bundle` | 10 | Facetas 3D, zoom refrativo cristalino, vidro fosco, extrusão 2.5D, warp polar, fraturas, refração e transições geométricas estilizadas |
-| **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | 26 | Estilização retrô/analógica (fita magnética, película gasta, papel stop-motion, corrupção de codec, CRT, holograma, halftone, glitch), linhas de ação, HUDs, motion graphics e transições cinematográficas/editoriais |
+| **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | 27 | Estilização retrô/analógica (film burn contínuo, fita magnética, película gasta, papel stop-motion, corrupção de codec, CRT, holograma, halftone, glitch), linhas de ação, HUDs, motion graphics e transições cinematográficas/editoriais |
 | **Particulae Legales** | `particulae_legales` | `BulldogParticulaeLegales.ofx.bundle` | 11 | Sistemas determinísticos de partículas procedurais (brasas, fumaça, faíscas com colisão/ricochete, bokeh, névoa 2.5D, constelações, cáusticas, malha 3D e ondas luminosas) |
 
 Consulte a lista completa de plug-ins implementados, contextos, comportamento de RoD/RoI, `IsIdentity` e identificadores OpenFX em [`CATALOG.md`](CATALOG.md).

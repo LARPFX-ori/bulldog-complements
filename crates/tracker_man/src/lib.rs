@@ -12,8 +12,10 @@
 
 pub mod clean_plate_fill;
 pub mod planar_tracker;
+pub mod surface_stabilize;
 pub use clean_plate_fill::{CLEAN_PLATE_FILL_ID, CleanPlateFillEffect};
 pub use planar_tracker::{PLANAR_TRACKER_ID, PlanarTrackerEffect, estimate_planar_homography};
+pub use surface_stabilize::{SURFACE_STABILIZE_ID, SurfaceStabilizeEffect};
 
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
@@ -890,6 +892,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(MeshWarpEffect),
         Box::new(CleanPlateFillEffect),
         Box::new(PlanarTrackerEffect::default()),
+        Box::new(SurfaceStabilizeEffect),
     ]
 }
 
@@ -935,6 +938,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(PlanarTrackerEffect::default())
+    ),
+    (
+        TRACKER_MAN_SURFACE_STABILIZE,
+        c"br.com.bulldog.complements.tracker_man.surface_stabilize",
+        1,
+        0,
+        || Box::new(SurfaceStabilizeEffect)
     ),
 );
 

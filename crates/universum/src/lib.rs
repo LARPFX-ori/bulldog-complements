@@ -13,6 +13,7 @@
 pub mod codec_corrupt;
 pub mod elastic_slide;
 pub mod film_burn_cut;
+pub mod film_burn_overlay;
 pub mod film_wear;
 pub mod flash_dissolve;
 pub mod halftone_dots;
@@ -29,6 +30,7 @@ pub mod tape_decay;
 pub use codec_corrupt::{CODEC_CORRUPT_ID, CodecCorruptEffect};
 pub use elastic_slide::{ELASTIC_SLIDE_ID, ElasticSlideTransition};
 pub use film_burn_cut::{FILM_BURN_CUT_ID, FilmBurnCutTransition};
+pub use film_burn_overlay::{FILM_BURN_OVERLAY_ID, FilmBurnOverlayEffect};
 pub use film_wear::{FILM_WEAR_ID, FilmWearEffect};
 pub use flash_dissolve::{FLASH_DISSOLVE_ID, FlashDissolveTransition};
 pub use halftone_dots::{HALFTONE_DOTS_ID, HalftoneDotsEffect};
@@ -2453,6 +2455,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(StrobeCutTransition),
         Box::new(CodecCorruptEffect),
         Box::new(SpeedLinesEffect),
+        Box::new(FilmBurnOverlayEffect),
     ]
 }
 
@@ -2638,6 +2641,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(SpeedLinesEffect)
+    ),
+    (
+        UNIVERSUM_FILM_BURN_OVERLAY,
+        c"br.com.bulldog.complements.universum.film_burn_overlay",
+        1,
+        0,
+        || Box::new(FilmBurnOverlayEffect)
     ),
 );
 

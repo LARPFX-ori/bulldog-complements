@@ -12,11 +12,13 @@
 
 pub mod broadcast_safe;
 pub mod cube_lut;
+pub mod film_gate;
 pub mod film_grain;
 pub mod temporal_denoise;
 pub mod warm_cool_balance;
 pub use broadcast_safe::{BROADCAST_SAFE_ID, BroadcastSafeEffect};
 pub use cube_lut::{CUBE_LUT_ID, CubeLut, CubeLutEffect, CubeLutError};
+pub use film_gate::{FILM_GATE_ID, FilmGateEffect};
 pub use film_grain::{FILM_GRAIN_ID, FilmGrainEffect};
 pub use temporal_denoise::{TEMPORAL_DENOISE_ID, TemporalDenoiseEffect};
 pub use warm_cool_balance::{WARM_COOL_BALANCE_ID, WarmCoolBalanceEffect};
@@ -1893,6 +1895,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(FilmGrainEffect),
         Box::new(WarmCoolBalanceEffect),
         Box::new(BroadcastSafeEffect),
+        Box::new(FilmGateEffect),
     ]
 }
 
@@ -1994,6 +1997,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(BroadcastSafeEffect)
+    ),
+    (
+        DULCIA_FILM_GATE,
+        c"br.com.bulldog.complements.dulcia_nitentia.film_gate",
+        1,
+        0,
+        || Box::new(FilmGateEffect)
     ),
 );
 

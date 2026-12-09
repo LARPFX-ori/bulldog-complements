@@ -10,8 +10,16 @@
     clippy::unreachable
 )]
 
+pub mod gradient_ramp;
+pub mod grid_mosaic;
+pub mod privacy_mask;
+pub mod safe_guides;
 pub mod split_layout;
 pub mod text_title;
+pub use gradient_ramp::{GRADIENT_RAMP_ID, GradientRampEffect};
+pub use grid_mosaic::{GRID_MOSAIC_ID, GridMosaicEffect};
+pub use privacy_mask::{PRIVACY_MASK_ID, PrivacyMaskEffect};
+pub use safe_guides::{SAFE_GUIDES_ID, SafeGuidesEffect};
 pub use split_layout::{SPLIT_LAYOUT_ID, SplitLayoutEffect};
 pub use text_title::{TEXT_TITLE_ID, TextTitleEffect};
 
@@ -1643,6 +1651,10 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(LongCastEffect),
         Box::new(SplitLayoutEffect),
         Box::new(TextTitleEffect::default()),
+        Box::new(GradientRampEffect),
+        Box::new(PrivacyMaskEffect),
+        Box::new(SafeGuidesEffect),
+        Box::new(GridMosaicEffect),
     ]
 }
 
@@ -1709,6 +1721,34 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(TextTitleEffect::default())
+    ),
+    (
+        CAERULEUS_GRADIENT_RAMP,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.gradient_ramp",
+        1,
+        0,
+        || Box::new(GradientRampEffect)
+    ),
+    (
+        CAERULEUS_PRIVACY_MASK,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.privacy_mask",
+        1,
+        0,
+        || Box::new(PrivacyMaskEffect)
+    ),
+    (
+        CAERULEUS_SAFE_GUIDES,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.safe_guides",
+        1,
+        0,
+        || Box::new(SafeGuidesEffect)
+    ),
+    (
+        CAERULEUS_GRID_MOSAIC,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.grid_mosaic",
+        1,
+        0,
+        || Box::new(GridMosaicEffect)
     ),
 );
 

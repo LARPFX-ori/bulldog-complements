@@ -12,8 +12,10 @@
 
 pub mod displacement_map;
 pub mod light_wrap;
+pub mod matte_refine;
 pub use displacement_map::{DISPLACEMENT_MAP_ID, DisplacementMapEffect};
 pub use light_wrap::{LIGHT_WRAP_ID, LightWrapEffect};
+pub use matte_refine::{MATTE_REFINE_ID, MatteRefineEffect};
 
 use core::f32::consts::{PI, TAU};
 
@@ -1463,6 +1465,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(BlurDissolveTransition),
         Box::new(LightWrapEffect),
         Box::new(DisplacementMapEffect),
+        Box::new(MatteRefineEffect),
     ]
 }
 
@@ -1537,6 +1540,13 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(DisplacementMapEffect)
     ),
+    (
+        CONTINUUS_MATTE_REFINE,
+        c"br.com.bulldog.complements.continuus.matte_refine",
+        1,
+        0,
+        || Box::new(MatteRefineEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -1553,7 +1563,7 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 10);
+        assert_eq!(ofx_plugin_count(), 11);
         assert!(!ofx_plugin(0).is_null());
         assert!(ofx_plugin(-1).is_null());
         assert!(!ofx_plugin(1).is_null());

@@ -12,11 +12,13 @@
 
 use core::f32::consts::{PI, TAU};
 
+pub mod chroma_displace;
 pub mod crystal_zoom;
 pub mod extrude_tiles;
 pub mod frosted_pane;
 pub mod polar_warp;
 pub mod voronoi;
+pub use chroma_displace::{CHROMA_DISPLACE_ID, ChromaDisplaceEffect};
 pub use crystal_zoom::{CRYSTAL_ZOOM_ID, CrystalZoomTransition};
 pub use extrude_tiles::{EXTRUDE_TILES_ID, ExtrudeTilesEffect};
 pub use frosted_pane::{FROSTED_PANE_ID, FrostedPaneEffect};
@@ -1028,6 +1030,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(ExtrudeTilesEffect),
         Box::new(PolarWarpEffect),
         Box::new(CrystalZoomTransition),
+        Box::new(ChromaDisplaceEffect),
     ]
 }
 
@@ -1101,6 +1104,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(CrystalZoomTransition)
+    ),
+    (
+        GLASS_BROKERS_CHROMA_DISPLACE,
+        c"br.com.bulldog.complements.glass_brokers.chroma_displace",
+        1,
+        0,
+        || Box::new(ChromaDisplaceEffect)
     ),
 );
 

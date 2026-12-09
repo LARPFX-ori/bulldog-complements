@@ -21,6 +21,7 @@ pub mod median_clean;
 pub mod motion_trails;
 pub mod painterly_wash;
 pub mod rgb_time_shift;
+pub mod spill_suppress;
 pub use channel_blur::{CHANNEL_BLUR_ID, ChannelBlurEffect};
 pub use difference_matte::{DIFFERENCE_MATTE_ID, DifferenceMatteEffect};
 pub use displacement_map::{DISPLACEMENT_MAP_ID, DisplacementMapEffect};
@@ -32,6 +33,7 @@ pub use median_clean::{MEDIAN_CLEAN_ID, MedianCleanEffect};
 pub use motion_trails::{MOTION_TRAILS_ID, MotionTrailsEffect};
 pub use painterly_wash::{PAINTERLY_WASH_ID, PainterlyWashEffect};
 pub use rgb_time_shift::{RGB_TIME_SHIFT_ID, RgbTimeShiftEffect};
+pub use spill_suppress::{SPILL_SUPPRESS_ID, SpillSuppressEffect};
 
 use core::f32::consts::{PI, TAU};
 
@@ -1490,6 +1492,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(ChannelBlurEffect),
         Box::new(MedianCleanEffect),
         Box::new(PainterlyWashEffect),
+        Box::new(SpillSuppressEffect),
     ]
 }
 
@@ -1627,6 +1630,13 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(PainterlyWashEffect)
     ),
+    (
+        CONTINUUS_SPILL_SUPPRESS,
+        c"br.com.bulldog.complements.continuus.spill_suppress",
+        1,
+        0,
+        || Box::new(SpillSuppressEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -1643,12 +1653,12 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 19);
-        for idx in 0..19 {
+        assert_eq!(ofx_plugin_count(), 20);
+        for idx in 0..20 {
             assert!(!ofx_plugin(idx).is_null());
         }
         assert!(ofx_plugin(-1).is_null());
-        assert!(ofx_plugin(19).is_null());
+        assert!(ofx_plugin(20).is_null());
     }
 
     #[test]

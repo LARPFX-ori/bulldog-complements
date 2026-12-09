@@ -11,11 +11,19 @@
 )]
 
 pub mod displacement_map;
+pub mod flicker_stabilize;
+pub mod frame_posterize;
 pub mod light_wrap;
 pub mod matte_refine;
+pub mod motion_trails;
+pub mod rgb_time_shift;
 pub use displacement_map::{DISPLACEMENT_MAP_ID, DisplacementMapEffect};
+pub use flicker_stabilize::{FLICKER_STABILIZE_ID, FlickerStabilizeEffect};
+pub use frame_posterize::{FRAME_POSTERIZE_ID, FramePosterizeEffect};
 pub use light_wrap::{LIGHT_WRAP_ID, LightWrapEffect};
 pub use matte_refine::{MATTE_REFINE_ID, MatteRefineEffect};
+pub use motion_trails::{MOTION_TRAILS_ID, MotionTrailsEffect};
+pub use rgb_time_shift::{RGB_TIME_SHIFT_ID, RgbTimeShiftEffect};
 
 use core::f32::consts::{PI, TAU};
 
@@ -1466,6 +1474,10 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(LightWrapEffect),
         Box::new(DisplacementMapEffect),
         Box::new(MatteRefineEffect),
+        Box::new(MotionTrailsEffect),
+        Box::new(RgbTimeShiftEffect),
+        Box::new(FramePosterizeEffect),
+        Box::new(FlickerStabilizeEffect),
     ]
 }
 
@@ -1547,6 +1559,34 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(MatteRefineEffect)
     ),
+    (
+        CONTINUUS_MOTION_TRAILS,
+        c"br.com.bulldog.complements.continuus.motion_trails",
+        1,
+        0,
+        || Box::new(MotionTrailsEffect)
+    ),
+    (
+        CONTINUUS_RGB_TIME_SHIFT,
+        c"br.com.bulldog.complements.continuus.rgb_time_shift",
+        1,
+        0,
+        || Box::new(RgbTimeShiftEffect)
+    ),
+    (
+        CONTINUUS_FRAME_POSTERIZE,
+        c"br.com.bulldog.complements.continuus.frame_posterize",
+        1,
+        0,
+        || Box::new(FramePosterizeEffect)
+    ),
+    (
+        CONTINUUS_FLICKER_STABILIZE,
+        c"br.com.bulldog.complements.continuus.flicker_stabilize",
+        1,
+        0,
+        || Box::new(FlickerStabilizeEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -1563,20 +1603,12 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 11);
-        assert!(!ofx_plugin(0).is_null());
+        assert_eq!(ofx_plugin_count(), 15);
+        for idx in 0..15 {
+            assert!(!ofx_plugin(idx).is_null());
+        }
         assert!(ofx_plugin(-1).is_null());
-        assert!(!ofx_plugin(1).is_null());
-        assert!(!ofx_plugin(2).is_null());
-        assert!(!ofx_plugin(3).is_null());
-        assert!(!ofx_plugin(4).is_null());
-        assert!(!ofx_plugin(5).is_null());
-        assert!(!ofx_plugin(6).is_null());
-        assert!(!ofx_plugin(7).is_null());
-        assert!(!ofx_plugin(8).is_null());
-        assert!(!ofx_plugin(9).is_null());
-        assert!(!ofx_plugin(10).is_null());
-        assert!(ofx_plugin(11).is_null());
+        assert!(ofx_plugin(15).is_null());
     }
 
     #[test]

@@ -14,7 +14,9 @@ pub mod gradient_ramp;
 pub mod grid_mosaic;
 pub mod kinetic_transform;
 pub mod lower_third;
+pub mod mirror_reflect;
 pub mod privacy_mask;
+pub mod quick_fix;
 pub mod safe_guides;
 pub mod split_layout;
 pub mod text_title;
@@ -22,7 +24,9 @@ pub use gradient_ramp::{GRADIENT_RAMP_ID, GradientRampEffect};
 pub use grid_mosaic::{GRID_MOSAIC_ID, GridMosaicEffect};
 pub use kinetic_transform::{KINETIC_TRANSFORM_ID, KineticTransformEffect};
 pub use lower_third::{LOWER_THIRD_ID, LowerThirdEffect};
+pub use mirror_reflect::{MIRROR_REFLECT_ID, MirrorReflectEffect};
 pub use privacy_mask::{PRIVACY_MASK_ID, PrivacyMaskEffect};
+pub use quick_fix::{QUICK_FIX_ID, QuickFixEffect};
 pub use safe_guides::{SAFE_GUIDES_ID, SafeGuidesEffect};
 pub use split_layout::{SPLIT_LAYOUT_ID, SplitLayoutEffect};
 pub use text_title::{TEXT_TITLE_ID, TextTitleEffect};
@@ -1661,6 +1665,8 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(GridMosaicEffect),
         Box::new(KineticTransformEffect),
         Box::new(LowerThirdEffect),
+        Box::new(QuickFixEffect),
+        Box::new(MirrorReflectEffect),
     ]
 }
 
@@ -1769,6 +1775,20 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(LowerThirdEffect)
+    ),
+    (
+        CAERULEUS_QUICK_FIX,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.quick_fix",
+        1,
+        0,
+        || Box::new(QuickFixEffect)
+    ),
+    (
+        CAERULEUS_MIRROR_REFLECT,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.mirror_reflect",
+        1,
+        0,
+        || Box::new(MirrorReflectEffect)
     ),
 );
 

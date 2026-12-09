@@ -11,16 +11,20 @@
 )]
 
 pub mod broadcast_safe;
+pub mod channel_mixer;
 pub mod cube_lut;
 pub mod film_gate;
 pub mod film_grain;
 pub mod temporal_denoise;
+pub mod vintage_stock;
 pub mod warm_cool_balance;
 pub use broadcast_safe::{BROADCAST_SAFE_ID, BroadcastSafeEffect};
+pub use channel_mixer::{CHANNEL_MIXER_ID, ChannelMixerEffect};
 pub use cube_lut::{CUBE_LUT_ID, CubeLut, CubeLutEffect, CubeLutError};
 pub use film_gate::{FILM_GATE_ID, FilmGateEffect};
 pub use film_grain::{FILM_GRAIN_ID, FilmGrainEffect};
 pub use temporal_denoise::{TEMPORAL_DENOISE_ID, TemporalDenoiseEffect};
+pub use vintage_stock::{VINTAGE_STOCK_ID, VintageStockEffect};
 pub use warm_cool_balance::{WARM_COOL_BALANCE_ID, WarmCoolBalanceEffect};
 
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
@@ -1896,6 +1900,8 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(WarmCoolBalanceEffect),
         Box::new(BroadcastSafeEffect),
         Box::new(FilmGateEffect),
+        Box::new(VintageStockEffect),
+        Box::new(ChannelMixerEffect),
     ]
 }
 
@@ -2004,6 +2010,20 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(FilmGateEffect)
+    ),
+    (
+        DULCIA_VINTAGE_STOCK,
+        c"br.com.bulldog.complements.dulcia_nitentia.vintage_stock",
+        1,
+        0,
+        || Box::new(VintageStockEffect)
+    ),
+    (
+        DULCIA_CHANNEL_MIXER,
+        c"br.com.bulldog.complements.dulcia_nitentia.channel_mixer",
+        1,
+        0,
+        || Box::new(ChannelMixerEffect)
     ),
 );
 

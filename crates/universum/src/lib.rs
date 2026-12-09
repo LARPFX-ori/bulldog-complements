@@ -12,11 +12,15 @@
 
 pub mod film_burn_cut;
 pub mod flash_dissolve;
+pub mod halftone_dots;
+pub mod holo_scan;
 pub mod leak_dissolve;
 pub mod mosaic_cut;
 pub mod tape_decay;
 pub use film_burn_cut::{FILM_BURN_CUT_ID, FilmBurnCutTransition};
 pub use flash_dissolve::{FLASH_DISSOLVE_ID, FlashDissolveTransition};
+pub use halftone_dots::{HALFTONE_DOTS_ID, HalftoneDotsEffect};
+pub use holo_scan::{HOLO_SCAN_ID, HoloScanEffect};
 pub use leak_dissolve::{LEAK_DISSOLVE_ID, LeakDissolveTransition};
 pub use mosaic_cut::{MOSAIC_CUT_ID, MosaicCutTransition};
 pub use tape_decay::{TAPE_DECAY_ID, TapeDecayEffect};
@@ -2420,6 +2424,8 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(FilmBurnCutTransition),
         Box::new(MosaicCutTransition),
         Box::new(LeakDissolveTransition),
+        Box::new(HalftoneDotsEffect),
+        Box::new(HoloScanEffect),
     ]
 }
 
@@ -2528,6 +2534,20 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(LeakDissolveTransition)
+    ),
+    (
+        UNIVERSUM_HALFTONE_DOTS,
+        c"br.com.bulldog.complements.universum.halftone_dots",
+        1,
+        0,
+        || Box::new(HalftoneDotsEffect)
+    ),
+    (
+        UNIVERSUM_HOLO_SCAN,
+        c"br.com.bulldog.complements.universum.holo_scan",
+        1,
+        0,
+        || Box::new(HoloScanEffect)
     ),
 );
 

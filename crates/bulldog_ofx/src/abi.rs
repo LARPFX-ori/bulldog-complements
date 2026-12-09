@@ -18,6 +18,7 @@ pub type OfxImageClipHandle = *mut c_void;
 pub type OfxParamSetHandle = *mut c_void;
 pub type OfxParamHandle = *mut c_void;
 pub type OfxImageMemoryHandle = *mut c_void;
+pub type OfxInteractHandle = *mut c_void;
 
 // --- OpenFX Status Codes ---
 pub const K_OFX_STAT_OK: OfxStatus = 0;
@@ -43,6 +44,7 @@ pub const K_OFX_IMAGE_EFFECT_PLUGIN_API_VERSION: c_int = 1;
 pub const K_OFX_PROPERTY_SUITE: &CStr = c"OfxPropertySuite";
 pub const K_OFX_IMAGE_EFFECT_SUITE: &CStr = c"OfxImageEffectSuite";
 pub const K_OFX_PARAMETER_SUITE: &CStr = c"OfxParameterSuite";
+pub const K_OFX_INTERACT_SUITE: &CStr = c"OfxInteractSuite";
 
 // --- Lifecycle Actions ---
 pub const K_OFX_ACTION_LOAD: &str = "OfxActionLoad";
@@ -58,6 +60,16 @@ pub const K_OFX_IMAGE_EFFECT_ACTION_GET_ROI: &str = "OfxImageEffectActionGetRegi
 pub const K_OFX_IMAGE_EFFECT_ACTION_GET_FRAMES_NEEDED: &str = "OfxImageEffectActionGetFramesNeeded";
 pub const K_OFX_IMAGE_EFFECT_ACTION_IS_IDENTITY: &str = "OfxImageEffectActionIsIdentity";
 pub const K_OFX_IMAGE_EFFECT_ACTION_RENDER: &str = "OfxImageEffectActionRender";
+
+// --- Interact Actions (OpenFX 1.4 OfxInteractSuiteV1) ---
+pub const K_OFX_INTERACT_ACTION_DRAW: &str = "OfxInteractActionDraw";
+pub const K_OFX_INTERACT_ACTION_PEN_MOTION: &str = "OfxInteractActionPenMotion";
+pub const K_OFX_INTERACT_ACTION_PEN_DOWN: &str = "OfxInteractActionPenDown";
+pub const K_OFX_INTERACT_ACTION_PEN_UP: &str = "OfxInteractActionPenUp";
+pub const K_OFX_INTERACT_ACTION_KEY_DOWN: &str = "OfxInteractActionKeyDown";
+pub const K_OFX_INTERACT_ACTION_KEY_UP: &str = "OfxInteractActionKeyUp";
+pub const K_OFX_INTERACT_ACTION_GAIN_FOCUS: &str = "OfxInteractActionGainFocus";
+pub const K_OFX_INTERACT_ACTION_LOSE_FOCUS: &str = "OfxInteractActionLoseFocus";
 
 // --- Context Identifiers ---
 pub const K_OFX_IMAGE_EFFECT_CONTEXT_FILTER: &CStr = c"OfxImageEffectContextFilter";
@@ -106,6 +118,14 @@ pub const K_OFX_PROP_LONG_LABEL: &CStr = c"OfxPropLongLabel";
 pub const K_OFX_PROP_NAME: &CStr = c"OfxPropName";
 pub const K_OFX_PROP_TIME: &CStr = c"OfxPropTime";
 pub const K_OFX_PROP_INSTANCE_DATA: &CStr = c"OfxPropInstanceData";
+pub const K_OFX_PROP_EFFECT_INSTANCE: &CStr = c"OfxPropEffectInstance";
+
+pub const K_OFX_IMAGE_EFFECT_PLUGIN_PROP_OVERLAY_INTERACT_V1: &CStr =
+    c"OfxImageEffectPluginPropOverlayInteractV1";
+pub const K_OFX_INTERACT_PROP_SLAVE_TO_PARAM: &CStr = c"OfxInteractPropSlaveToParam";
+pub const K_OFX_INTERACT_PROP_PIXEL_SCALE: &CStr = c"OfxInteractPropPixelScale";
+pub const K_OFX_INTERACT_PROP_PEN_POSITION: &CStr = c"OfxInteractPropPenPosition";
+pub const K_OFX_INTERACT_PROP_VIEWPORT_SIZE: &CStr = c"OfxInteractPropViewportSize";
 
 pub const K_OFX_IMAGE_EFFECT_PROP_GROUPING: &CStr = c"OfxImageEffectPluginPropGrouping";
 pub const K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_CONTEXTS: &CStr =
@@ -519,4 +539,20 @@ pub struct OfxParameterSuiteV1 {
         unsafe extern "C" fn(param_set: OfxParamSetHandle, name: *const c_char) -> OfxStatus,
     >,
     pub param_edit_end: Option<unsafe extern "C" fn(param_set: OfxParamSetHandle) -> OfxStatus>,
+}
+
+/// OpenFX `OfxInteractSuiteV1` function table.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct OfxInteractSuiteV1 {
+    pub interact_swap_buffers:
+        Option<unsafe extern "C" fn(interact_instance: OfxInteractHandle) -> OfxStatus>,
+    pub interact_redraw:
+        Option<unsafe extern "C" fn(interact_instance: OfxInteractHandle) -> OfxStatus>,
+    pub interact_get_property_set: Option<
+        unsafe extern "C" fn(
+            interact_instance: OfxInteractHandle,
+            property: *mut OfxPropertySetHandle,
+        ) -> OfxStatus,
+    >,
 }

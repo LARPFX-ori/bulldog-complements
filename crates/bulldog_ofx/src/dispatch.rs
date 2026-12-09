@@ -13,8 +13,9 @@ use bulldog_core::{
     AbortCheck, BackendKind, BufferPool, ColorSpace, CoreError, EffectContext, EffectDescriptor,
     EffectPlugin, HostAuxImage, HostImageMut, HostImageRef, HostRenderInputs, HostTemporalImage,
     IdentityClip, MAX_AUX_CLIPS, MAX_FRAME_DIMENSION, MAX_PARAM_STRING_BYTES, MAX_TEMPORAL_FRAMES,
-    ParamDescriptor, ParamKind, ParamSet, ParamValue, PixelFormat, PreMultiplication, RectD,
-    StringParamMode, render_effect_safe,
+    OverlayMotionResult, OverlaySession, ParamDescriptor, ParamKind, ParamSet, ParamValue,
+    PixelFormat, PreMultiplication, RectD, StringParamMode, canonical_to_norm, pixel_radius_to_uv,
+    render_effect_safe,
 };
 
 use crate::abi::{
@@ -26,32 +27,46 @@ use crate::abi::{
     K_OFX_IMAGE_EFFECT_ACTION_GET_ROI, K_OFX_IMAGE_EFFECT_ACTION_IS_IDENTITY,
     K_OFX_IMAGE_EFFECT_ACTION_RENDER, K_OFX_IMAGE_EFFECT_CONTEXT_FILTER,
     K_OFX_IMAGE_EFFECT_CONTEXT_GENERAL, K_OFX_IMAGE_EFFECT_CONTEXT_GENERATOR,
-    K_OFX_IMAGE_EFFECT_CONTEXT_TRANSITION, K_OFX_IMAGE_EFFECT_PROP_CONTEXT,
-    K_OFX_IMAGE_EFFECT_PROP_FRAME_RANGE_SOURCE, K_OFX_IMAGE_EFFECT_PROP_GROUPING,
-    K_OFX_IMAGE_EFFECT_PROP_PIXEL_DEPTH, K_OFX_IMAGE_EFFECT_PROP_PREMULTIPLICATION,
-    K_OFX_IMAGE_EFFECT_PROP_REGION_OF_DEFINITION, K_OFX_IMAGE_EFFECT_PROP_REGION_OF_INTEREST,
-    K_OFX_IMAGE_EFFECT_PROP_RENDER_SCALE, K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE,
-    K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_FROM, K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_TO,
-    K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_COMPONENTS, K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_CONTEXTS,
-    K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_PIXEL_DEPTHS, K_OFX_IMAGE_EFFECT_PROP_SUPPORTS_TILES,
-    K_OFX_IMAGE_EFFECT_PROP_TEMPORAL_CLIP_ACCESS, K_OFX_IMAGE_PROP_BOUNDS, K_OFX_IMAGE_PROP_DATA,
-    K_OFX_IMAGE_PROP_ROW_BYTES, K_OFX_OUTPUT_CLIP_NAME, K_OFX_PARAM_PROP_CHOICE_OPTION,
-    K_OFX_PARAM_PROP_DEFAULT, K_OFX_PARAM_PROP_DISPLAY_MAX, K_OFX_PARAM_PROP_DISPLAY_MIN,
-    K_OFX_PARAM_PROP_GROUP_OPEN, K_OFX_PARAM_PROP_HINT, K_OFX_PARAM_PROP_MAX, K_OFX_PARAM_PROP_MIN,
-    K_OFX_PARAM_PROP_PARENT, K_OFX_PARAM_PROP_STRING_MODE, K_OFX_PARAM_STRING_IS_FILE_PATH,
-    K_OFX_PARAM_STRING_IS_LABEL, K_OFX_PARAM_STRING_IS_MULTI_LINE,
-    K_OFX_PARAM_STRING_IS_SINGLE_LINE, K_OFX_PARAM_TYPE_BOOLEAN, K_OFX_PARAM_TYPE_CHOICE,
-    K_OFX_PARAM_TYPE_DOUBLE, K_OFX_PARAM_TYPE_DOUBLE2D, K_OFX_PARAM_TYPE_GROUP,
-    K_OFX_PARAM_TYPE_INTEGER, K_OFX_PARAM_TYPE_PUSH_BUTTON, K_OFX_PARAM_TYPE_RGBA,
-    K_OFX_PARAM_TYPE_STRING, K_OFX_PARAMETER_SUITE, K_OFX_PROP_INSTANCE_DATA, K_OFX_PROP_LABEL,
-    K_OFX_PROP_LONG_LABEL, K_OFX_PROP_NAME, K_OFX_PROP_SHORT_LABEL, K_OFX_PROP_TIME,
-    K_OFX_PROPERTY_SUITE, K_OFX_SIMPLE_SOURCE_CLIP_NAME, K_OFX_STAT_ERR_BAD_HANDLE,
-    K_OFX_STAT_ERR_MISSING_HOST_FEATURE, K_OFX_STAT_FAILED, K_OFX_STAT_OK,
-    K_OFX_STAT_REPLY_DEFAULT, K_OFX_TRANSITION_SOURCE_FROM_CLIP_NAME,
-    K_OFX_TRANSITION_SOURCE_TO_CLIP_NAME, OfxHost, OfxImageClipHandle, OfxImageEffectHandle,
-    OfxImageEffectSuiteV1, OfxParamHandle, OfxParamSetHandle, OfxParameterSuiteV1,
+    K_OFX_IMAGE_EFFECT_CONTEXT_TRANSITION, K_OFX_IMAGE_EFFECT_PLUGIN_PROP_OVERLAY_INTERACT_V1,
+    K_OFX_IMAGE_EFFECT_PROP_CONTEXT, K_OFX_IMAGE_EFFECT_PROP_FRAME_RANGE_SOURCE,
+    K_OFX_IMAGE_EFFECT_PROP_GROUPING, K_OFX_IMAGE_EFFECT_PROP_PIXEL_DEPTH,
+    K_OFX_IMAGE_EFFECT_PROP_PREMULTIPLICATION, K_OFX_IMAGE_EFFECT_PROP_REGION_OF_DEFINITION,
+    K_OFX_IMAGE_EFFECT_PROP_REGION_OF_INTEREST, K_OFX_IMAGE_EFFECT_PROP_RENDER_SCALE,
+    K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE, K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_FROM,
+    K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_TO, K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_COMPONENTS,
+    K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_CONTEXTS, K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_PIXEL_DEPTHS,
+    K_OFX_IMAGE_EFFECT_PROP_SUPPORTS_TILES, K_OFX_IMAGE_EFFECT_PROP_TEMPORAL_CLIP_ACCESS,
+    K_OFX_IMAGE_PROP_BOUNDS, K_OFX_IMAGE_PROP_DATA, K_OFX_IMAGE_PROP_ROW_BYTES,
+    K_OFX_INTERACT_ACTION_DRAW, K_OFX_INTERACT_ACTION_GAIN_FOCUS, K_OFX_INTERACT_ACTION_LOSE_FOCUS,
+    K_OFX_INTERACT_ACTION_PEN_DOWN, K_OFX_INTERACT_ACTION_PEN_MOTION, K_OFX_INTERACT_ACTION_PEN_UP,
+    K_OFX_INTERACT_PROP_PEN_POSITION, K_OFX_INTERACT_PROP_PIXEL_SCALE,
+    K_OFX_INTERACT_PROP_SLAVE_TO_PARAM, K_OFX_INTERACT_SUITE, K_OFX_OUTPUT_CLIP_NAME,
+    K_OFX_PARAM_PROP_CHOICE_OPTION, K_OFX_PARAM_PROP_DEFAULT, K_OFX_PARAM_PROP_DISPLAY_MAX,
+    K_OFX_PARAM_PROP_DISPLAY_MIN, K_OFX_PARAM_PROP_GROUP_OPEN, K_OFX_PARAM_PROP_HINT,
+    K_OFX_PARAM_PROP_MAX, K_OFX_PARAM_PROP_MIN, K_OFX_PARAM_PROP_PARENT,
+    K_OFX_PARAM_PROP_STRING_MODE, K_OFX_PARAM_STRING_IS_FILE_PATH, K_OFX_PARAM_STRING_IS_LABEL,
+    K_OFX_PARAM_STRING_IS_MULTI_LINE, K_OFX_PARAM_STRING_IS_SINGLE_LINE, K_OFX_PARAM_TYPE_BOOLEAN,
+    K_OFX_PARAM_TYPE_CHOICE, K_OFX_PARAM_TYPE_DOUBLE, K_OFX_PARAM_TYPE_DOUBLE2D,
+    K_OFX_PARAM_TYPE_GROUP, K_OFX_PARAM_TYPE_INTEGER, K_OFX_PARAM_TYPE_PUSH_BUTTON,
+    K_OFX_PARAM_TYPE_RGBA, K_OFX_PARAM_TYPE_STRING, K_OFX_PARAMETER_SUITE,
+    K_OFX_PROP_EFFECT_INSTANCE, K_OFX_PROP_INSTANCE_DATA, K_OFX_PROP_LABEL, K_OFX_PROP_LONG_LABEL,
+    K_OFX_PROP_NAME, K_OFX_PROP_SHORT_LABEL, K_OFX_PROP_TIME, K_OFX_PROPERTY_SUITE,
+    K_OFX_SIMPLE_SOURCE_CLIP_NAME, K_OFX_STAT_ERR_BAD_HANDLE, K_OFX_STAT_ERR_MISSING_HOST_FEATURE,
+    K_OFX_STAT_FAILED, K_OFX_STAT_OK, K_OFX_STAT_REPLY_DEFAULT,
+    K_OFX_TRANSITION_SOURCE_FROM_CLIP_NAME, K_OFX_TRANSITION_SOURCE_TO_CLIP_NAME, OfxHost,
+    OfxImageClipHandle, OfxImageEffectHandle, OfxImageEffectSuiteV1, OfxInteractHandle,
+    OfxInteractSuiteV1, OfxParamHandle, OfxParamSetHandle, OfxParameterSuiteV1,
     OfxPropertySetHandle, OfxPropertySuiteV1, OfxRectD, OfxStatus,
 };
+use crate::interact_gl;
+
+/// OpenFX `OfxPluginEntryPoint` signature used for both effect and overlay interact callbacks.
+pub type InteractEntryPoint = unsafe extern "C" fn(
+    *const c_char,
+    *const c_void,
+    OfxPropertySetHandle,
+    OfxPropertySetHandle,
+) -> OfxStatus;
 
 #[derive(Clone, Copy)]
 struct HostSuites {
@@ -60,6 +75,7 @@ struct HostSuites {
     prop: Option<OfxPropertySuiteV1>,
     image_effect: Option<OfxImageEffectSuiteV1>,
     param: Option<OfxParameterSuiteV1>,
+    interact: Option<OfxInteractSuiteV1>,
 }
 
 // SAFETY: OpenFX hosts guarantee host suite function tables remain valid across threads
@@ -87,6 +103,10 @@ impl HostSuites {
             (self.fetch_suite)(self.host_handle, K_OFX_PARAMETER_SUITE.as_ptr(), 1)
                 as *const OfxParameterSuiteV1
         };
+        let interact_ptr = unsafe {
+            (self.fetch_suite)(self.host_handle, K_OFX_INTERACT_SUITE.as_ptr(), 1)
+                as *const OfxInteractSuiteV1
+        };
         if prop_ptr.is_null() || ie_ptr.is_null() || param_ptr.is_null() {
             return Err(K_OFX_STAT_ERR_MISSING_HOST_FEATURE);
         }
@@ -94,6 +114,12 @@ impl HostSuites {
         self.prop = Some(unsafe { *prop_ptr });
         self.image_effect = Some(unsafe { *ie_ptr });
         self.param = Some(unsafe { *param_ptr });
+        self.interact = if interact_ptr.is_null() {
+            None
+        } else {
+            // SAFETY: Non-null `OfxInteractSuiteV1` pointer returned by `fetchSuite`.
+            Some(unsafe { *interact_ptr })
+        };
         Ok(())
     }
 }
@@ -102,9 +128,15 @@ struct InstanceState {
     pool: Mutex<BufferPool>,
 }
 
+struct InteractInstanceState {
+    effect_handle: OfxImageEffectHandle,
+    session: Mutex<OverlaySession>,
+}
+
 /// Static slot connecting one Rust [`EffectPlugin`] factory to its OpenFX C ABI callbacks.
 pub struct PluginSlot {
     factory: fn() -> Box<dyn EffectPlugin>,
+    interact_entry: Option<InteractEntryPoint>,
     plugin: OnceLock<Box<dyn EffectPlugin>>,
     descriptor: OnceLock<EffectDescriptor>,
     host: Mutex<Option<HostSuites>>,
@@ -122,10 +154,18 @@ impl PluginSlot {
     pub const fn new(factory: fn() -> Box<dyn EffectPlugin>) -> Self {
         Self {
             factory,
+            interact_entry: None,
             plugin: OnceLock::new(),
             descriptor: OnceLock::new(),
             host: Mutex::new(None),
         }
+    }
+
+    /// Attaches a `catch_unwind`-wrapped OpenFX 1.4 overlay interact entrypoint to this slot.
+    #[must_use]
+    pub const fn with_interact(mut self, entry: InteractEntryPoint) -> Self {
+        self.interact_entry = Some(entry);
+        self
     }
 
     fn plugin(&self) -> &dyn EffectPlugin {
@@ -157,6 +197,7 @@ impl PluginSlot {
                 prop: None,
                 image_effect: None,
                 param: None,
+                interact: None,
             });
         }));
     }
@@ -319,7 +360,401 @@ impl PluginSlot {
                 1,
             );
         }
+        if let Some(entry) = self.interact_entry {
+            let defaults = ParamSet::defaults_from(&desc.params);
+            if self.plugin().overlay_spec(&defaults).is_some() {
+                set_ptr(
+                    &prop,
+                    props,
+                    K_OFX_IMAGE_EFFECT_PLUGIN_PROP_OVERLAY_INTERACT_V1,
+                    0,
+                    entry as usize as *mut c_void,
+                );
+            }
+        }
 
+        K_OFX_STAT_OK
+    }
+
+    /// Safe `OfxInteractSuiteV1` overlay entrypoint wrapped in `catch_unwind` (§0.7).
+    ///
+    /// # Safety
+    /// Pointers must conform to the OpenFX 1.4 `OfxPluginEntryPoint` interact contract.
+    pub unsafe fn handle_interact_entry(
+        &self,
+        action: *const c_char,
+        handle: *const c_void,
+        in_args: OfxPropertySetHandle,
+        out_args: OfxPropertySetHandle,
+    ) -> OfxStatus {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            self.dispatch_interact(action, handle as OfxInteractHandle, in_args, out_args)
+        }));
+        result.unwrap_or(K_OFX_STAT_FAILED)
+    }
+
+    fn interact_suite(&self) -> Option<OfxInteractSuiteV1> {
+        let mut guard = self.host.lock().unwrap_or_else(PoisonError::into_inner);
+        let host = guard.as_mut()?;
+        if host.prop.is_none() {
+            let _ = host.fetch_all();
+        }
+        host.interact
+    }
+
+    fn dispatch_interact(
+        &self,
+        action_ptr: *const c_char,
+        handle: OfxInteractHandle,
+        in_args: OfxPropertySetHandle,
+        _out_args: OfxPropertySetHandle,
+    ) -> OfxStatus {
+        if action_ptr.is_null() {
+            return K_OFX_STAT_ERR_BAD_HANDLE;
+        }
+        // SAFETY: OpenFX host passes a NUL-terminated ASCII action string.
+        let Ok(action) = unsafe { CStr::from_ptr(action_ptr) }.to_str() else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+
+        match action {
+            K_OFX_ACTION_DESCRIBE => self.on_interact_describe(handle),
+            K_OFX_ACTION_CREATE_INSTANCE => self.on_interact_create(handle),
+            K_OFX_ACTION_DESTROY_INSTANCE => self.on_interact_destroy(handle),
+            K_OFX_INTERACT_ACTION_DRAW => self.on_interact_draw(handle, in_args),
+            K_OFX_INTERACT_ACTION_PEN_DOWN => self.on_interact_pen_down(handle, in_args),
+            K_OFX_INTERACT_ACTION_PEN_MOTION => self.on_interact_pen_motion(handle, in_args),
+            K_OFX_INTERACT_ACTION_PEN_UP => self.on_interact_pen_up(handle),
+            K_OFX_INTERACT_ACTION_GAIN_FOCUS => K_OFX_STAT_OK,
+            K_OFX_INTERACT_ACTION_LOSE_FOCUS => self.on_interact_lose_focus(handle),
+            _ => K_OFX_STAT_REPLY_DEFAULT,
+        }
+    }
+
+    fn on_interact_describe(&self, handle: OfxInteractHandle) -> OfxStatus {
+        if handle.is_null() {
+            return K_OFX_STAT_ERR_BAD_HANDLE;
+        }
+        let Ok((prop, _ie, _param)) = self.suites() else {
+            return K_OFX_STAT_ERR_MISSING_HOST_FEATURE;
+        };
+        let Some(interact) = self.interact_suite() else {
+            return K_OFX_STAT_ERR_MISSING_HOST_FEATURE;
+        };
+        let Some(props) = get_interact_props(&interact, handle) else {
+            return K_OFX_STAT_ERR_BAD_HANDLE;
+        };
+
+        let desc = self.descriptor();
+        let defaults = ParamSet::defaults_from(&desc.params);
+        if let Some(spec) = self.plugin().overlay_spec(&defaults) {
+            for (idx, h) in spec.handles.iter().enumerate() {
+                if let Ok(idx_i32) = c_int::try_from(idx) {
+                    set_str(
+                        &prop,
+                        props,
+                        K_OFX_INTERACT_PROP_SLAVE_TO_PARAM,
+                        idx_i32,
+                        &h.param_name,
+                    );
+                }
+            }
+        }
+        K_OFX_STAT_OK
+    }
+
+    fn on_interact_create(&self, handle: OfxInteractHandle) -> OfxStatus {
+        if handle.is_null() {
+            return K_OFX_STAT_ERR_BAD_HANDLE;
+        }
+        let Ok((prop, _ie, _param)) = self.suites() else {
+            return K_OFX_STAT_ERR_MISSING_HOST_FEATURE;
+        };
+        let Some(interact) = self.interact_suite() else {
+            return K_OFX_STAT_ERR_MISSING_HOST_FEATURE;
+        };
+        let Some(props) = get_interact_props(&interact, handle) else {
+            return K_OFX_STAT_ERR_BAD_HANDLE;
+        };
+
+        let effect_handle = get_ptr(&prop, props, K_OFX_PROP_EFFECT_INSTANCE, 0)
+            .unwrap_or(ptr::null_mut()) as OfxImageEffectHandle;
+        let state = Box::new(InteractInstanceState {
+            effect_handle,
+            session: Mutex::new(OverlaySession::new()),
+        });
+        let raw_ptr = Box::into_raw(state).cast::<c_void>();
+        set_ptr(&prop, props, K_OFX_PROP_INSTANCE_DATA, 0, raw_ptr);
+        K_OFX_STAT_OK
+    }
+
+    fn on_interact_destroy(&self, handle: OfxInteractHandle) -> OfxStatus {
+        if handle.is_null() {
+            return K_OFX_STAT_ERR_BAD_HANDLE;
+        }
+        let Ok((prop, _ie, _param)) = self.suites() else {
+            return K_OFX_STAT_OK;
+        };
+        let Some(interact) = self.interact_suite() else {
+            return K_OFX_STAT_OK;
+        };
+        let Some(props) = get_interact_props(&interact, handle) else {
+            return K_OFX_STAT_OK;
+        };
+        if let Some(raw_ptr) = get_ptr(&prop, props, K_OFX_PROP_INSTANCE_DATA, 0)
+            && !raw_ptr.is_null()
+        {
+            set_ptr(&prop, props, K_OFX_PROP_INSTANCE_DATA, 0, ptr::null_mut());
+            // SAFETY: Allocated via `Box::into_raw` in `on_interact_create` and nulled above.
+            unsafe {
+                drop(Box::from_raw(raw_ptr.cast::<InteractInstanceState>()));
+            }
+        }
+        K_OFX_STAT_OK
+    }
+
+    fn resolve_interact_rod(
+        &self,
+        ie: &OfxImageEffectSuiteV1,
+        effect_handle: OfxImageEffectHandle,
+        time: f64,
+    ) -> RectD {
+        let clip_name = if self.descriptor().context == EffectContext::Transition {
+            K_OFX_TRANSITION_SOURCE_FROM_CLIP_NAME
+        } else {
+            K_OFX_SIMPLE_SOURCE_CLIP_NAME
+        };
+        if let Some(rod) = get_clip_rod(ie, effect_handle, clip_name, time)
+            && rod.width() > 0.0
+            && rod.height() > 0.0
+        {
+            return rod;
+        }
+        if let Some(rod) = get_clip_rod(ie, effect_handle, K_OFX_OUTPUT_CLIP_NAME, time)
+            && rod.width() > 0.0
+            && rod.height() > 0.0
+        {
+            return rod;
+        }
+        RectD::new(0.0, 0.0, 1920.0, 1080.0)
+    }
+
+    fn on_interact_draw(
+        &self,
+        handle: OfxInteractHandle,
+        in_args: OfxPropertySetHandle,
+    ) -> OfxStatus {
+        let Ok((prop, ie, param)) = self.suites() else {
+            return K_OFX_STAT_OK;
+        };
+        let Some(interact) = self.interact_suite() else {
+            return K_OFX_STAT_OK;
+        };
+        let Some(props) = get_interact_props(&interact, handle) else {
+            return K_OFX_STAT_OK;
+        };
+        let Some(raw_state) = get_ptr(&prop, props, K_OFX_PROP_INSTANCE_DATA, 0) else {
+            return K_OFX_STAT_OK;
+        };
+        if raw_state.is_null() {
+            return K_OFX_STAT_OK;
+        }
+        // SAFETY: Valid `InteractInstanceState` owned by this interact instance.
+        let state = unsafe { &*raw_state.cast::<InteractInstanceState>() };
+        if state.effect_handle.is_null() {
+            return K_OFX_STAT_OK;
+        }
+
+        let time = get_double(&prop, in_args, K_OFX_PROP_TIME, 0).unwrap_or(0.0);
+        let px_scale = [
+            get_double(&prop, in_args, K_OFX_INTERACT_PROP_PIXEL_SCALE, 0).unwrap_or(1.0),
+            get_double(&prop, in_args, K_OFX_INTERACT_PROP_PIXEL_SCALE, 1).unwrap_or(1.0),
+        ];
+        let desc = self.descriptor();
+        let params = read_params(&prop, &ie, &param, state.effect_handle, desc, time);
+        let Some(spec) = self.plugin().overlay_spec(&params) else {
+            return K_OFX_STAT_OK;
+        };
+        let rod = self.resolve_interact_rod(&ie, state.effect_handle, time);
+        let session = state.session.lock().unwrap_or_else(PoisonError::into_inner);
+        let cmds = session.build_draw_commands(&spec, &params, &desc.params);
+        interact_gl::draw_overlay_commands(&cmds, rod, px_scale);
+        K_OFX_STAT_OK
+    }
+
+    fn on_interact_pen_down(
+        &self,
+        handle: OfxInteractHandle,
+        in_args: OfxPropertySetHandle,
+    ) -> OfxStatus {
+        let Ok((prop, ie, param)) = self.suites() else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let Some(interact) = self.interact_suite() else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let Some(props) = get_interact_props(&interact, handle) else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let Some(raw_state) = get_ptr(&prop, props, K_OFX_PROP_INSTANCE_DATA, 0) else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        if raw_state.is_null() {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        }
+        // SAFETY: Valid `InteractInstanceState` owned by this interact instance.
+        let state = unsafe { &*raw_state.cast::<InteractInstanceState>() };
+        if state.effect_handle.is_null() {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        }
+
+        let Some(px) = get_double(&prop, in_args, K_OFX_INTERACT_PROP_PEN_POSITION, 0) else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let Some(py) = get_double(&prop, in_args, K_OFX_INTERACT_PROP_PEN_POSITION, 1) else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let time = get_double(&prop, in_args, K_OFX_PROP_TIME, 0).unwrap_or(0.0);
+        let px_scale = [
+            get_double(&prop, in_args, K_OFX_INTERACT_PROP_PIXEL_SCALE, 0).unwrap_or(1.0),
+            get_double(&prop, in_args, K_OFX_INTERACT_PROP_PIXEL_SCALE, 1).unwrap_or(1.0),
+        ];
+
+        let desc = self.descriptor();
+        let params = read_params(&prop, &ie, &param, state.effect_handle, desc, time);
+        let Some(spec) = self.plugin().overlay_spec(&params) else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let rod = self.resolve_interact_rod(&ie, state.effect_handle, time);
+        let norm_pos = canonical_to_norm(px, py, rod);
+        let hit_r = pixel_radius_to_uv(12.0, px_scale, rod);
+
+        let mut session = state.session.lock().unwrap_or_else(PoisonError::into_inner);
+        if session.pen_down(norm_pos, &spec, &params, &desc.params, hit_r) {
+            request_interact_redraw(&interact, handle);
+            K_OFX_STAT_OK
+        } else {
+            K_OFX_STAT_REPLY_DEFAULT
+        }
+    }
+
+    fn on_interact_pen_motion(
+        &self,
+        handle: OfxInteractHandle,
+        in_args: OfxPropertySetHandle,
+    ) -> OfxStatus {
+        let Ok((prop, ie, param)) = self.suites() else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let Some(interact) = self.interact_suite() else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let Some(props) = get_interact_props(&interact, handle) else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let Some(raw_state) = get_ptr(&prop, props, K_OFX_PROP_INSTANCE_DATA, 0) else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        if raw_state.is_null() {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        }
+        // SAFETY: Valid `InteractInstanceState` owned by this interact instance.
+        let state = unsafe { &*raw_state.cast::<InteractInstanceState>() };
+        if state.effect_handle.is_null() {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        }
+
+        let Some(px) = get_double(&prop, in_args, K_OFX_INTERACT_PROP_PEN_POSITION, 0) else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let Some(py) = get_double(&prop, in_args, K_OFX_INTERACT_PROP_PEN_POSITION, 1) else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let time = get_double(&prop, in_args, K_OFX_PROP_TIME, 0).unwrap_or(0.0);
+        let px_scale = [
+            get_double(&prop, in_args, K_OFX_INTERACT_PROP_PIXEL_SCALE, 0).unwrap_or(1.0),
+            get_double(&prop, in_args, K_OFX_INTERACT_PROP_PIXEL_SCALE, 1).unwrap_or(1.0),
+        ];
+
+        let desc = self.descriptor();
+        let params = read_params(&prop, &ie, &param, state.effect_handle, desc, time);
+        let Some(spec) = self.plugin().overlay_spec(&params) else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let rod = self.resolve_interact_rod(&ie, state.effect_handle, time);
+        let norm_pos = canonical_to_norm(px, py, rod);
+        let hit_r = pixel_radius_to_uv(12.0, px_scale, rod);
+
+        let mut session = state.session.lock().unwrap_or_else(PoisonError::into_inner);
+        match session.pen_motion(norm_pos, &spec, &params, &desc.params, hit_r) {
+            OverlayMotionResult::Dragged { param_name, value } => {
+                write_point2d_param(
+                    &prop,
+                    &ie,
+                    &param,
+                    state.effect_handle,
+                    &param_name,
+                    time,
+                    value,
+                );
+                request_interact_redraw(&interact, handle);
+                K_OFX_STAT_OK
+            }
+            OverlayMotionResult::HoverChanged => {
+                request_interact_redraw(&interact, handle);
+                K_OFX_STAT_OK
+            }
+            OverlayMotionResult::NoChange => K_OFX_STAT_REPLY_DEFAULT,
+        }
+    }
+
+    fn on_interact_pen_up(&self, handle: OfxInteractHandle) -> OfxStatus {
+        let Ok((prop, _ie, _param)) = self.suites() else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let Some(interact) = self.interact_suite() else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let Some(props) = get_interact_props(&interact, handle) else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        let Some(raw_state) = get_ptr(&prop, props, K_OFX_PROP_INSTANCE_DATA, 0) else {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        };
+        if raw_state.is_null() {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        }
+        // SAFETY: Valid `InteractInstanceState` owned by this interact instance.
+        let state = unsafe { &*raw_state.cast::<InteractInstanceState>() };
+        let mut session = state.session.lock().unwrap_or_else(PoisonError::into_inner);
+        if session.pen_up() {
+            request_interact_redraw(&interact, handle);
+            K_OFX_STAT_OK
+        } else {
+            K_OFX_STAT_REPLY_DEFAULT
+        }
+    }
+
+    fn on_interact_lose_focus(&self, handle: OfxInteractHandle) -> OfxStatus {
+        let Ok((prop, _ie, _param)) = self.suites() else {
+            return K_OFX_STAT_OK;
+        };
+        let Some(interact) = self.interact_suite() else {
+            return K_OFX_STAT_OK;
+        };
+        let Some(props) = get_interact_props(&interact, handle) else {
+            return K_OFX_STAT_OK;
+        };
+        if let Some(raw_state) = get_ptr(&prop, props, K_OFX_PROP_INSTANCE_DATA, 0)
+            && !raw_state.is_null()
+        {
+            // SAFETY: Valid `InteractInstanceState` owned by this interact instance.
+            let state = unsafe { &*raw_state.cast::<InteractInstanceState>() };
+            let mut session = state.session.lock().unwrap_or_else(PoisonError::into_inner);
+            if session.lose_focus() {
+                request_interact_redraw(&interact, handle);
+            }
+        }
         K_OFX_STAT_OK
     }
 
@@ -1506,4 +1941,85 @@ fn get_rect_d(prop: &OfxPropertySuiteV1, set: OfxPropertySetHandle, key: &CStr) 
     let x2 = get_double(prop, set, key, 2)?;
     let y2 = get_double(prop, set, key, 3)?;
     Some(RectD::new(x1, y1, x2, y2))
+}
+
+fn get_interact_props(
+    interact: &OfxInteractSuiteV1,
+    handle: OfxInteractHandle,
+) -> Option<OfxPropertySetHandle> {
+    if handle.is_null() {
+        return None;
+    }
+    let f = interact.interact_get_property_set?;
+    let mut props: OfxPropertySetHandle = ptr::null_mut();
+    // SAFETY: OpenFX interact handle and valid out-pointer.
+    if unsafe { f(handle, &mut props) } == K_OFX_STAT_OK && !props.is_null() {
+        Some(props)
+    } else {
+        None
+    }
+}
+
+fn request_interact_redraw(interact: &OfxInteractSuiteV1, handle: OfxInteractHandle) {
+    if handle.is_null() {
+        return;
+    }
+    if let Some(f) = interact.interact_redraw {
+        // SAFETY: Valid interact handle from host.
+        let _ = unsafe { f(handle) };
+    }
+}
+
+fn write_point2d_param(
+    prop: &OfxPropertySuiteV1,
+    ie: &OfxImageEffectSuiteV1,
+    param: &OfxParameterSuiteV1,
+    effect_handle: OfxImageEffectHandle,
+    param_name: &str,
+    time: f64,
+    value: [f64; 2],
+) {
+    let Some(param_set) = get_param_set(ie, effect_handle) else {
+        return;
+    };
+    let Some(get_handle) = param.param_get_handle else {
+        return;
+    };
+    let Ok(c_name) = CString::new(param_name) else {
+        return;
+    };
+    let mut handle: OfxParamHandle = ptr::null_mut();
+    let mut param_props: OfxPropertySetHandle = ptr::null_mut();
+    // SAFETY: Valid param set, NUL-terminated ASCII name, and out-pointers.
+    if unsafe { get_handle(param_set, c_name.as_ptr(), &mut handle, &mut param_props) }
+        != K_OFX_STAT_OK
+    {
+        return;
+    }
+
+    if let Some(begin) = param.param_edit_begin {
+        // SAFETY: Valid param set and static NUL-terminated undo group label.
+        let _ = unsafe { begin(param_set, c"Move Viewport Handle".as_ptr()) };
+    }
+
+    if let Some(set_at_time) = param.param_set_value_at_time
+        && !handle.is_null()
+    {
+        // SAFETY: OpenFX `Double2D` `paramSetValueAtTime` takes `(handle, time, x, y)`.
+        let _ = unsafe { set_at_time(handle, time, value[0], value[1]) };
+    } else if let Some(set_val) = param.param_set_value
+        && !handle.is_null()
+    {
+        // SAFETY: OpenFX `Double2D` `paramSetValue` takes `(handle, x, y)`.
+        let _ = unsafe { set_val(handle, value[0], value[1]) };
+    } else if !param_props.is_null() {
+        // Non-variadic pure-Rust test-host fallback: updates `OfxParamPropDefault` directly.
+        set_double(prop, param_props, K_OFX_PARAM_PROP_DEFAULT, 0, value[0]);
+        set_double(prop, param_props, K_OFX_PARAM_PROP_DEFAULT, 1, value[1]);
+    }
+
+    if let Some(end) = param.param_edit_end {
+        // SAFETY: Matches `param_edit_begin` above.
+        let _ = unsafe { end(param_set) };
+    }
 }

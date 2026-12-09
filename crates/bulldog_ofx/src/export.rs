@@ -26,7 +26,33 @@ macro_rules! register_ofx_suite {
             mod slots {
                 use super::*;
                 $(
-                    pub static $slot: PluginSlot = PluginSlot::new($factory);
+                    pub static $slot: PluginSlot =
+                        PluginSlot::new($factory).with_interact(interact_entry_trampolines::$slot);
+                )+
+            }
+
+            mod interact_entry_trampolines {
+                use super::slots;
+                use core::ffi::{c_char, c_void};
+                use std::panic::{AssertUnwindSafe, catch_unwind};
+                use $crate::abi::{K_OFX_STAT_FAILED, OfxPropertySetHandle, OfxStatus};
+
+                $(
+                    #[allow(non_snake_case)]
+                    pub unsafe extern "C" fn $slot(
+                        action: *const c_char,
+                        handle: *const c_void,
+                        in_args: OfxPropertySetHandle,
+                        out_args: OfxPropertySetHandle,
+                    ) -> OfxStatus {
+                        catch_unwind(AssertUnwindSafe(|| {
+                            // SAFETY: Forwarded directly from OpenFX host overlay interact callback.
+                            unsafe {
+                                slots::$slot.handle_interact_entry(action, handle, in_args, out_args)
+                            }
+                        }))
+                        .unwrap_or(K_OFX_STAT_FAILED)
+                    }
                 )+
             }
 

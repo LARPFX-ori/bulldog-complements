@@ -4,9 +4,10 @@
 //! and resolution-independent vector text label animated smoothly by `progress`.
 
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F, StringParamMode,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
+    IdentityClip, LinearFrame, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
+    RenderContext, RenderInputs, Rgba32F, StringParamMode, render_rows_parallel, safe_clamp_f32,
+    safe_div_f32,
 };
 
 use crate::text_title::vector_glyph_segments;
@@ -171,6 +172,19 @@ impl EffectPlugin for CalloutTagEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::segment(
+            OverlayHandle::new("anchor", "Target Anchor")
+                .with_color([0.15, 0.90, 1.0, 1.0])
+                .with_shape(HandleShape::Crosshair),
+            OverlayHandle::new("elbow", "Label Elbow")
+                .with_color([0.95, 0.95, 1.0, 1.0])
+                .with_shape(HandleShape::Square),
+            [0.15, 0.90, 1.0, 0.9],
+            false,
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

@@ -5,9 +5,10 @@
 //! strip with optional tangent smoothing and deterministic grain synthesis.
 
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    frame_time_to_key, hash_2d_signed, render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
+    IdentityClip, LinearFrame, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
+    RenderContext, RenderInputs, Rgba32F, frame_time_to_key, hash_2d_signed, render_rows_parallel,
+    safe_clamp_f32, safe_div_f32,
 };
 
 /// OpenFX identifier for the TrackerMan Wire Erase effect.
@@ -134,6 +135,19 @@ impl EffectPlugin for WireEraseEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::segment(
+            OverlayHandle::new("start", "Point A")
+                .with_color([1.0, 0.25, 0.78, 1.0])
+                .with_shape(HandleShape::Crosshair),
+            OverlayHandle::new("end", "Point B")
+                .with_color([1.0, 0.25, 0.78, 1.0])
+                .with_shape(HandleShape::Crosshair),
+            [1.0, 0.25, 0.78, 0.95],
+            false,
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

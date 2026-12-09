@@ -17,12 +17,16 @@ pub mod crystal_zoom;
 pub mod extrude_tiles;
 pub mod frosted_pane;
 pub mod polar_warp;
+pub mod shatter_burst;
+pub mod surface_3d;
 pub mod voronoi;
 pub use chroma_displace::{CHROMA_DISPLACE_ID, ChromaDisplaceEffect};
 pub use crystal_zoom::{CRYSTAL_ZOOM_ID, CrystalZoomTransition};
 pub use extrude_tiles::{EXTRUDE_TILES_ID, ExtrudeTilesEffect};
 pub use frosted_pane::{FROSTED_PANE_ID, FrostedPaneEffect};
 pub use polar_warp::{POLAR_WARP_ID, PolarWarpEffect};
+pub use shatter_burst::{SHATTER_BURST_ID, ShatterBurstEffect};
+pub use surface_3d::{SURFACE_3D_ID, Surface3dEffect};
 pub use voronoi::{VORONOI_FRACTURE_ID, VoronoiFractureTransition};
 
 use bulldog_core::{
@@ -1031,6 +1035,8 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(PolarWarpEffect),
         Box::new(CrystalZoomTransition),
         Box::new(ChromaDisplaceEffect),
+        Box::new(Surface3dEffect),
+        Box::new(ShatterBurstEffect),
     ]
 }
 
@@ -1111,6 +1117,20 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(ChromaDisplaceEffect)
+    ),
+    (
+        GLASS_BROKERS_SURFACE_3D,
+        c"br.com.bulldog.complements.glass_brokers.surface_3d",
+        1,
+        0,
+        || Box::new(Surface3dEffect)
+    ),
+    (
+        GLASS_BROKERS_SHATTER_BURST,
+        c"br.com.bulldog.complements.glass_brokers.shatter_burst",
+        1,
+        0,
+        || Box::new(ShatterBurstEffect)
     ),
 );
 

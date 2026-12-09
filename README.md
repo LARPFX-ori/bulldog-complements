@@ -10,9 +10,9 @@ Coleção open-source de plug-ins nativos **OpenFX (OFX 1.4)** de efeitos visuai
 - **Desempenho em Qualquer Hardware:** Paralelismo seguro por linhas com `rayon`, pool de buffers reutilizáveis por instância, cancelamento cooperativo (`OfxAbort`) e backend GPU opcional `bulldog_gpu` (`wgpu`/WGSL) com fallback automático obrigatório em CPU.
 - **Um `.ofx.bundle` por Suíte:** Identificadores OpenFX sob o namespace `br.com.bulldog.complements.*`.
 
-## Suítes da Coleção (152 Plug-ins OpenFX 1.4)
+## Suítes da Coleção (154 Plug-ins OpenFX 1.4)
 
-A coleção conta atualmente com **152 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
+A coleção conta atualmente com **154 plug-ins ativos** distribuídos nas **9 suítes** abaixo (cada uma empacotada em seu próprio `.ofx.bundle`):
 
 | Suíte | Crate | Bundle OpenFX | Plug-ins | Domínio |
 | --- | --- | --- | :-: | --- |
@@ -22,7 +22,7 @@ A coleção conta atualmente com **152 plug-ins ativos** distribuídos nas **9 s
 | **Caeruleus Nebulosus** | `caeruleus_nebulosus` | `BulldogCaeruleusNebulosus.ofx.bundle` | 21 | Utilitários de produção, animação de rota de viagem (`route_trace`), escopos de vídeo (Histograma/Waveform/Parade), contador/telemetria HUD, ajuste rápido, reflexo de piso, callout animado, transformação cinética, lower-third, gradientes, máscara de privacidade, guias broadcast, grade mosaico, mattes, split-screen, títulos e PiP |
 | **3D Transitions** | `transitions_3d` | `BulldogTransitions3d.ofx.bundle` | 10 | Transições espaciais e geométricas 3D em perspectiva (`OfxImageEffectContextTransition`) |
 | **TrackerMan** | `tracker_man` | `BulldogTrackerMan.ofx.bundle` | 11 | Rastreamento planar temporal (IC-LK), estabilizador temporal de câmera, correção de *rolling shutter* CMOS, remoção de fios (`wire_erase`), clone/spot healing (`clone_patch`), garbage matte poligonal de 8 pontos (`poly_matte`), *corner pin*, *clean plate* e deformação de malha |
-| **Glass Brokers** | `glass_brokers` | `BulldogGlassBrokers.ofx.bundle` | 11 | Facetas 3D, deslocamento cromático espectral, zoom refrativo cristalino, vidro fosco, extrusão 2.5D, warp polar, fraturas, refração e transições geométricas estilizadas |
+| **Glass Brokers** | `glass_brokers` | `BulldogGlassBrokers.ofx.bundle` | 13 | Superfícies 3D (plano/cilindro/esfera/onda com iluminação especular), estilhaçamento 3D Voronoi em filtro (`shatter_burst`) e transição, facetas 3D, deslocamento cromático espectral, zoom refrativo cristalino, vidro fosco, extrusão 2.5D, warp polar, fraturas, refração e transições geométricas estilizadas |
 | **Universum** | `universum` | `BulldogUniversum.ofx.bundle` | 28 | Estilização retrô/analógica (hachura a lápis/carvão, film burn contínuo, fita magnética, película gasta, papel stop-motion, corrupção de codec, CRT, holograma, halftone, glitch), linhas de ação, HUDs, motion graphics e transições cinematográficas/editoriais |
 | **Particulae Legales** | `particulae_legales` | `BulldogParticulaeLegales.ofx.bundle` | 12 | Sistemas determinísticos de partículas e malhas 3D procedurais (terreno/topografia 3D, brasas, fumaça, faíscas com colisão/ricochete, bokeh, névoa 2.5D, constelações, cáusticas, malha 3D e ondas luminosas) |
 
@@ -31,7 +31,7 @@ Consulte a lista completa de plug-ins implementados, contextos, comportamento de
 ## Experiência de Uso em Dois Níveis (Viewport OFX + Bulldog Studio)
 
 - **Nível 1 — Interação Direta no Monitor do NLE (`OfxInteractSuiteV1`):** todos os plug-ins com parâmetros `Point2D` expõem handles arrastáveis diretamente no viewport de hosts OpenFX 1.4 compatíveis, sem abrir janela separada. Plug-ins espaciais dedicados (`poly_matte`, `wire_erase`, `clone_patch`, `planar_tracker`, `corner_insert`, `mesh_warp`, `route_trace`, `callout_tag` e `spotlight_beam`) desenham polígonos, guias tracejadas, quadros 4-pontos e vetores diretamente sobre o quadro.
-- **Nível 2 — Janela Própria Nativa (`bulldog_studio`):** aplicativo desktop nativo em Rust (`winit` + `wgpu` + `egui`, sem Electron/webview) executado em **processo isolado** para nunca comprometer a estabilidade do NLE. Inclui navegador dos 152 plug-ins, construtor de cadeias multi-efeitos (`.bdstack` com *enable*, *solo* e reordenação), canvas interativo com os mesmos handles vetoriais, *Split A/B*, escopos de vídeo ao vivo, timeline e ponte de sessão IPC (`--session <arquivo>`) para devolver presets editados ao host.
+- **Nível 2 — Janela Própria Nativa (`bulldog_studio`):** aplicativo desktop nativo em Rust (`winit` + `wgpu` + `egui`, sem Electron/webview) executado em **processo isolado** para nunca comprometer a estabilidade do NLE. Inclui navegador dos 154 plug-ins, construtor de cadeias multi-efeitos (`.bdstack` com *enable*, *solo* e reordenação), canvas interativo com os mesmos handles vetoriais, *Split A/B*, escopos de vídeo ao vivo, timeline e ponte de sessão IPC (`--session <arquivo>`) para devolver presets editados ao host.
 
 ```bash
 # Abrir o Bulldog Studio standalone (construtor de Looks, Roto, Rotas, Títulos e Transições 3D)

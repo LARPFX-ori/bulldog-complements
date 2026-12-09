@@ -11,6 +11,7 @@
 )]
 
 pub mod callout_tag;
+pub mod data_counter;
 pub mod gradient_ramp;
 pub mod grid_mosaic;
 pub mod kinetic_transform;
@@ -22,6 +23,7 @@ pub mod safe_guides;
 pub mod split_layout;
 pub mod text_title;
 pub use callout_tag::{CALLOUT_TAG_ID, CalloutTagEffect};
+pub use data_counter::{DATA_COUNTER_ID, DataCounterEffect};
 pub use gradient_ramp::{GRADIENT_RAMP_ID, GradientRampEffect};
 pub use grid_mosaic::{GRID_MOSAIC_ID, GridMosaicEffect};
 pub use kinetic_transform::{KINETIC_TRANSFORM_ID, KineticTransformEffect};
@@ -1670,6 +1672,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(QuickFixEffect),
         Box::new(MirrorReflectEffect),
         Box::new(CalloutTagEffect),
+        Box::new(DataCounterEffect),
     ]
 }
 
@@ -1799,6 +1802,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(CalloutTagEffect)
+    ),
+    (
+        CAERULEUS_DATA_COUNTER,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.data_counter",
+        1,
+        0,
+        || Box::new(DataCounterEffect)
     ),
 );
 

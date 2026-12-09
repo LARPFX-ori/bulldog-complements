@@ -13,6 +13,7 @@
 pub mod anamorphic_streak;
 pub mod atmosphere_mist;
 pub mod edge_glow;
+pub mod heat_haze;
 pub mod lens_bokeh;
 pub mod light_sweep;
 pub mod neon_path;
@@ -23,6 +24,7 @@ pub mod spotlight_beam;
 pub use anamorphic_streak::{ANAMORPHIC_STREAK_ID, AnamorphicStreakEffect};
 pub use atmosphere_mist::{ATMOSPHERE_MIST_ID, AtmosphereMistEffect};
 pub use edge_glow::{EDGE_GLOW_ID, EdgeGlowEffect};
+pub use heat_haze::{HEAT_HAZE_ID, HeatHazeEffect};
 pub use lens_bokeh::{LENS_BOKEH_ID, LensBokehEffect};
 pub use light_sweep::{LIGHT_SWEEP_ID, LightSweepEffect};
 pub use neon_path::{NEON_PATH_ID, NeonPathEffect};
@@ -2173,6 +2175,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(SolarizeCurveEffect),
         Box::new(SpotlightBeamEffect),
         Box::new(NeonPathEffect),
+        Box::new(HeatHazeEffect),
     ]
 }
 
@@ -2295,6 +2298,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(NeonPathEffect)
+    ),
+    (
+        SAPPHIRUS_HEAT_HAZE,
+        c"br.com.bulldog.complements.sapphirus.heat_haze",
+        1,
+        0,
+        || Box::new(HeatHazeEffect)
     ),
 );
 

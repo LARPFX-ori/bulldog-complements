@@ -23,6 +23,7 @@ pub mod lens_zoom_cut;
 pub mod mosaic_cut;
 pub mod paper_rip;
 pub mod paper_texture;
+pub mod speed_lines;
 pub mod strobe_cut;
 pub mod tape_decay;
 pub use codec_corrupt::{CODEC_CORRUPT_ID, CodecCorruptEffect};
@@ -38,6 +39,7 @@ pub use lens_zoom_cut::{LENS_ZOOM_CUT_ID, LensZoomCutTransition};
 pub use mosaic_cut::{MOSAIC_CUT_ID, MosaicCutTransition};
 pub use paper_rip::{PAPER_RIP_ID, PaperRipTransition};
 pub use paper_texture::{PAPER_TEXTURE_ID, PaperTextureEffect};
+pub use speed_lines::{SPEED_LINES_ID, SpeedLinesEffect};
 pub use strobe_cut::{STROBE_CUT_ID, StrobeCutTransition};
 pub use tape_decay::{TAPE_DECAY_ID, TapeDecayEffect};
 
@@ -2450,6 +2452,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(PaperTextureEffect),
         Box::new(StrobeCutTransition),
         Box::new(CodecCorruptEffect),
+        Box::new(SpeedLinesEffect),
     ]
 }
 
@@ -2628,6 +2631,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(CodecCorruptEffect)
+    ),
+    (
+        UNIVERSUM_SPEED_LINES,
+        c"br.com.bulldog.complements.universum.speed_lines",
+        1,
+        0,
+        || Box::new(SpeedLinesEffect)
     ),
 );
 

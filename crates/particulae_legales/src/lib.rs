@@ -10,12 +10,14 @@
     clippy::unreachable
 )]
 
+pub mod bounce_sparks;
 pub mod constellation_net;
 pub mod dust_motes;
 pub mod fog_layer;
 pub mod particle_matrix;
 pub mod ribbon_wave;
 pub mod water_caustics;
+pub use bounce_sparks::{BOUNCE_SPARKS_ID, BounceSparksEffect};
 pub use constellation_net::{CONSTELLATION_NET_ID, ConstellationNetEffect};
 pub use dust_motes::{DUST_MOTES_ID, DustMotesEffect};
 pub use fog_layer::{FOG_LAYER_ID, FogLayerEffect};
@@ -1188,6 +1190,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(WaterCausticsEffect),
         Box::new(ParticleMatrixEffect),
         Box::new(RibbonWaveEffect),
+        Box::new(BounceSparksEffect),
     ]
 }
 
@@ -1261,6 +1264,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(RibbonWaveEffect)
+    ),
+    (
+        PARTICULAE_BOUNCE_SPARKS,
+        c"br.com.bulldog.complements.particulae_legales.bounce_sparks",
+        1,
+        0,
+        || Box::new(BounceSparksEffect)
     ),
 );
 

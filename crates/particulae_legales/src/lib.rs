@@ -10,6 +10,15 @@
     clippy::unreachable
 )]
 
+pub mod constellation_net;
+pub mod dust_motes;
+pub mod fog_layer;
+pub mod water_caustics;
+pub use constellation_net::{CONSTELLATION_NET_ID, ConstellationNetEffect};
+pub use dust_motes::{DUST_MOTES_ID, DustMotesEffect};
+pub use fog_layer::{FOG_LAYER_ID, FogLayerEffect};
+pub use water_caustics::{WATER_CAUSTICS_ID, WaterCausticsEffect};
+
 use core::f32::consts::TAU;
 
 use bulldog_core::{
@@ -1169,6 +1178,10 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(WeatherDriftEffect),
         Box::new(SparkBurstEffect),
         Box::new(DriftSmokeEffect),
+        Box::new(DustMotesEffect),
+        Box::new(FogLayerEffect),
+        Box::new(ConstellationNetEffect),
+        Box::new(WaterCausticsEffect),
     ]
 }
 
@@ -1200,6 +1213,34 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(DriftSmokeEffect)
+    ),
+    (
+        PARTICULAE_DUST_MOTES,
+        c"br.com.bulldog.complements.particulae_legales.dust_motes",
+        1,
+        0,
+        || Box::new(DustMotesEffect)
+    ),
+    (
+        PARTICULAE_FOG_LAYER,
+        c"br.com.bulldog.complements.particulae_legales.fog_layer",
+        1,
+        0,
+        || Box::new(FogLayerEffect)
+    ),
+    (
+        PARTICULAE_CONSTELLATION_NET,
+        c"br.com.bulldog.complements.particulae_legales.constellation_net",
+        1,
+        0,
+        || Box::new(ConstellationNetEffect)
+    ),
+    (
+        PARTICULAE_WATER_CAUSTICS,
+        c"br.com.bulldog.complements.particulae_legales.water_caustics",
+        1,
+        0,
+        || Box::new(WaterCausticsEffect)
     ),
 );
 

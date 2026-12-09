@@ -12,6 +12,7 @@
 
 pub mod anamorphic_streak;
 pub mod atmosphere_mist;
+pub mod chrome_finish;
 pub mod edge_glow;
 pub mod heat_haze;
 pub mod lens_bokeh;
@@ -23,6 +24,7 @@ pub mod split_diopter;
 pub mod spotlight_beam;
 pub use anamorphic_streak::{ANAMORPHIC_STREAK_ID, AnamorphicStreakEffect};
 pub use atmosphere_mist::{ATMOSPHERE_MIST_ID, AtmosphereMistEffect};
+pub use chrome_finish::{CHROME_FINISH_ID, ChromeFinishEffect};
 pub use edge_glow::{EDGE_GLOW_ID, EdgeGlowEffect};
 pub use heat_haze::{HEAT_HAZE_ID, HeatHazeEffect};
 pub use lens_bokeh::{LENS_BOKEH_ID, LensBokehEffect};
@@ -2176,6 +2178,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(SpotlightBeamEffect),
         Box::new(NeonPathEffect),
         Box::new(HeatHazeEffect),
+        Box::new(ChromeFinishEffect),
     ]
 }
 
@@ -2305,6 +2308,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(HeatHazeEffect)
+    ),
+    (
+        SAPPHIRUS_CHROME_FINISH,
+        c"br.com.bulldog.complements.sapphirus.chrome_finish",
+        1,
+        0,
+        || Box::new(ChromeFinishEffect)
     ),
 );
 

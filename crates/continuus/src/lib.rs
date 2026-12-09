@@ -13,6 +13,7 @@
 pub mod channel_blur;
 pub mod difference_matte;
 pub mod displacement_map;
+pub mod flash_remove;
 pub mod flicker_stabilize;
 pub mod frame_posterize;
 pub mod light_wrap;
@@ -25,6 +26,7 @@ pub mod spill_suppress;
 pub use channel_blur::{CHANNEL_BLUR_ID, ChannelBlurEffect};
 pub use difference_matte::{DIFFERENCE_MATTE_ID, DifferenceMatteEffect};
 pub use displacement_map::{DISPLACEMENT_MAP_ID, DisplacementMapEffect};
+pub use flash_remove::{FLASH_REMOVE_ID, FlashRemoveEffect};
 pub use flicker_stabilize::{FLICKER_STABILIZE_ID, FlickerStabilizeEffect};
 pub use frame_posterize::{FRAME_POSTERIZE_ID, FramePosterizeEffect};
 pub use light_wrap::{LIGHT_WRAP_ID, LightWrapEffect};
@@ -1493,6 +1495,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(MedianCleanEffect),
         Box::new(PainterlyWashEffect),
         Box::new(SpillSuppressEffect),
+        Box::new(FlashRemoveEffect),
     ]
 }
 
@@ -1637,6 +1640,13 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(SpillSuppressEffect)
     ),
+    (
+        CONTINUUS_FLASH_REMOVE,
+        c"br.com.bulldog.complements.continuus.flash_remove",
+        1,
+        0,
+        || Box::new(FlashRemoveEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -1653,12 +1663,12 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 20);
-        for idx in 0..20 {
+        assert_eq!(ofx_plugin_count(), 21);
+        for idx in 0..21 {
             assert!(!ofx_plugin(idx).is_null());
         }
         assert!(ofx_plugin(-1).is_null());
-        assert!(ofx_plugin(20).is_null());
+        assert!(ofx_plugin(21).is_null());
     }
 
     #[test]

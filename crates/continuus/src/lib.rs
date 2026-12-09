@@ -10,18 +10,24 @@
     clippy::unreachable
 )]
 
+pub mod channel_blur;
+pub mod difference_matte;
 pub mod displacement_map;
 pub mod flicker_stabilize;
 pub mod frame_posterize;
 pub mod light_wrap;
 pub mod matte_refine;
+pub mod median_clean;
 pub mod motion_trails;
 pub mod rgb_time_shift;
+pub use channel_blur::{CHANNEL_BLUR_ID, ChannelBlurEffect};
+pub use difference_matte::{DIFFERENCE_MATTE_ID, DifferenceMatteEffect};
 pub use displacement_map::{DISPLACEMENT_MAP_ID, DisplacementMapEffect};
 pub use flicker_stabilize::{FLICKER_STABILIZE_ID, FlickerStabilizeEffect};
 pub use frame_posterize::{FRAME_POSTERIZE_ID, FramePosterizeEffect};
 pub use light_wrap::{LIGHT_WRAP_ID, LightWrapEffect};
 pub use matte_refine::{MATTE_REFINE_ID, MatteRefineEffect};
+pub use median_clean::{MEDIAN_CLEAN_ID, MedianCleanEffect};
 pub use motion_trails::{MOTION_TRAILS_ID, MotionTrailsEffect};
 pub use rgb_time_shift::{RGB_TIME_SHIFT_ID, RgbTimeShiftEffect};
 
@@ -1478,6 +1484,9 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(RgbTimeShiftEffect),
         Box::new(FramePosterizeEffect),
         Box::new(FlickerStabilizeEffect),
+        Box::new(DifferenceMatteEffect),
+        Box::new(ChannelBlurEffect),
+        Box::new(MedianCleanEffect),
     ]
 }
 
@@ -1587,6 +1596,27 @@ bulldog_ofx::register_ofx_suite!(
         0,
         || Box::new(FlickerStabilizeEffect)
     ),
+    (
+        CONTINUUS_DIFFERENCE_MATTE,
+        c"br.com.bulldog.complements.continuus.difference_matte",
+        1,
+        0,
+        || Box::new(DifferenceMatteEffect)
+    ),
+    (
+        CONTINUUS_CHANNEL_BLUR,
+        c"br.com.bulldog.complements.continuus.channel_blur",
+        1,
+        0,
+        || Box::new(ChannelBlurEffect)
+    ),
+    (
+        CONTINUUS_MEDIAN_CLEAN,
+        c"br.com.bulldog.complements.continuus.median_clean",
+        1,
+        0,
+        || Box::new(MedianCleanEffect)
+    ),
 );
 
 #[cfg(test)]
@@ -1603,12 +1633,12 @@ mod tests {
     #[test]
     fn continuus_descriptors_are_valid() {
         assert!(validate_suite(&suite_descriptors()).is_ok());
-        assert_eq!(ofx_plugin_count(), 15);
-        for idx in 0..15 {
+        assert_eq!(ofx_plugin_count(), 18);
+        for idx in 0..18 {
             assert!(!ofx_plugin(idx).is_null());
         }
         assert!(ofx_plugin(-1).is_null());
-        assert!(ofx_plugin(15).is_null());
+        assert!(ofx_plugin(18).is_null());
     }
 
     #[test]

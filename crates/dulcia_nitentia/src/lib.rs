@@ -10,10 +10,12 @@
     clippy::unreachable
 )]
 
+pub mod broadcast_safe;
 pub mod cube_lut;
 pub mod film_grain;
 pub mod temporal_denoise;
 pub mod warm_cool_balance;
+pub use broadcast_safe::{BROADCAST_SAFE_ID, BroadcastSafeEffect};
 pub use cube_lut::{CUBE_LUT_ID, CubeLut, CubeLutEffect, CubeLutError};
 pub use film_grain::{FILM_GRAIN_ID, FilmGrainEffect};
 pub use temporal_denoise::{TEMPORAL_DENOISE_ID, TemporalDenoiseEffect};
@@ -1890,6 +1892,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(TemporalDenoiseEffect),
         Box::new(FilmGrainEffect),
         Box::new(WarmCoolBalanceEffect),
+        Box::new(BroadcastSafeEffect),
     ]
 }
 
@@ -1984,6 +1987,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(WarmCoolBalanceEffect)
+    ),
+    (
+        DULCIA_BROADCAST_SAFE,
+        c"br.com.bulldog.complements.dulcia_nitentia.broadcast_safe",
+        1,
+        0,
+        || Box::new(BroadcastSafeEffect)
     ),
 );
 

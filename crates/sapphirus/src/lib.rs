@@ -10,6 +10,9 @@
     clippy::unreachable
 )]
 
+pub mod lens_bokeh;
+pub use lens_bokeh::{LENS_BOKEH_ID, LensBokehEffect};
+
 use core::f32::consts::TAU;
 
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
@@ -2142,6 +2145,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(StarGlintEffect),
         Box::new(ProceduralFlareEffect),
         Box::new(ElectricArcEffect),
+        Box::new(LensBokehEffect),
     ]
 }
 
@@ -2194,6 +2198,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(ElectricArcEffect)
+    ),
+    (
+        SAPPHIRUS_LENS_BOKEH,
+        c"br.com.bulldog.complements.sapphirus.lens_bokeh",
+        1,
+        0,
+        || Box::new(LensBokehEffect)
     ),
 );
 

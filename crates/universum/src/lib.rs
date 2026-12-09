@@ -10,6 +10,9 @@
     clippy::unreachable
 )]
 
+pub mod tape_decay;
+pub use tape_decay::{TAPE_DECAY_ID, TapeDecayEffect};
+
 use core::f32::consts::{PI, TAU};
 
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
@@ -2404,6 +2407,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(SignalCutTransition),
         Box::new(CrtDisplayEffect),
         Box::new(HudRingsEffect),
+        Box::new(TapeDecayEffect),
     ]
 }
 
@@ -2477,6 +2481,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(HudRingsEffect)
+    ),
+    (
+        UNIVERSUM_TAPE_DECAY,
+        c"br.com.bulldog.complements.universum.tape_decay",
+        1,
+        0,
+        || Box::new(TapeDecayEffect)
     ),
 );
 

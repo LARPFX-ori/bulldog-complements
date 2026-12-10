@@ -226,7 +226,7 @@ SetCompressor /SOLID lzma
 
 Page directory
 Page instfiles
-UninstPage confirm
+UninstPage uninstConfirm
 UninstPage instfiles
 
 Section "Install OpenFX Suites & Studio"
@@ -235,11 +235,11 @@ Section "Install OpenFX Suites & Studio"
 
   ; Install OpenFX 1.4 bundles to the system-wide Windows OFX directory.
   SetOutPath "$COMMONFILES64\\OFX\\Plugins"
-  File /r "{ofx_stage}\\Bulldog*.ofx.bundle"
+  File /r "{ofx_stage / 'Bulldog*.ofx.bundle'}"
 
   ; Install Bulldog Studio & documentation.
   SetOutPath "$INSTDIR"
-  File /r "{app_stage}\\*"
+  File /r "{app_stage / '*'}"
   WriteUninstaller "$INSTDIR\\Uninstall.exe"
 
 {shortcut_install}
@@ -269,7 +269,7 @@ SectionEnd
     nsi_file = stage / "bulldog_complements.nsi"
     nsi_file.write_text(nsi_script.lstrip(), encoding="utf-8")
 
-    subprocess.run([makensis, "/V2", str(nsi_file)], check=True)
+    subprocess.run([makensis, "-V2", str(nsi_file)], check=True)
     shutil.rmtree(stage, ignore_errors=True)
     if not out_exe.is_file():
         raise FileNotFoundError(f"Expected NSIS installer not created: {out_exe}")

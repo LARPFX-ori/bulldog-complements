@@ -6,9 +6,10 @@
 
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
+    IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
+    RenderContext, RenderInputs, Rgba32F, normalized_radius_to_pixels, render_rows_parallel,
+    safe_clamp_f32, safe_div_f32,
 };
 
 /// OpenFX identifier for the Sapphirus Split Diopter optical lens effect.
@@ -88,6 +89,44 @@ impl EffectPlugin for SplitDiopterEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::new("center", "Seam Center")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([0.18, 0.90, 1.0, 1.0]),
+                OverlayHandle::angle(
+                    "angle_deg",
+                    "Seam Angle",
+                    Some("center"),
+                    [0.5, 0.5],
+                    0.20,
+                    0.0,
+                )
+                .with_color([1.0, 0.80, 0.22, 1.0]),
+                OverlayHandle::radius(
+                    "seam_softness",
+                    "Seam Softness",
+                    Some("center"),
+                    [0.5, 0.5],
+                    90.0,
+                    1.0,
+                )
+                .with_color([0.45, 0.92, 0.72, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::SpanLine {
+                anchor_handle: Some(0),
+                anchor_fallback: [0.5, 0.5],
+                angle_param: Some("angle_deg".to_owned()),
+                angle_offset_deg: 90.0,
+                half_length: 0.55,
+                color: [0.18, 0.90, 1.0, 0.85],
+                dashed: false,
+            }],
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

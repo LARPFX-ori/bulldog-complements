@@ -14,9 +14,9 @@
 use core::f32::consts::{FRAC_PI_2, PI};
 
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
+    IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
+    RenderContext, RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32, safe_div_f32,
 };
 
 pub mod depth_dive;
@@ -432,6 +432,34 @@ impl EffectPlugin for TileCascadeTransition {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::new("origin", "Wave Origin")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([0.18, 0.90, 1.0, 1.0]),
+                OverlayHandle::radius(
+                    "spread",
+                    "Wave Spread",
+                    Some("origin"),
+                    [0.0, 0.5],
+                    0.0,
+                    0.5,
+                )
+                .with_color([1.0, 0.78, 0.22, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::Circle {
+                center_handle: Some(0),
+                center_fallback: [0.0, 0.5],
+                radius_param: "spread".to_owned(),
+                radius_scale: 0.5,
+                color: [1.0, 0.78, 0.22, 0.72],
+                dashed: true,
+            }],
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

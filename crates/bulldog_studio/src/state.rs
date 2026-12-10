@@ -10,10 +10,10 @@ use std::time::Instant;
 
 use bulldog_core::{
     AuxFrame, BackendKind, BufferPool, ColorSpace, CoreError, CoreResult, EffectDescriptor,
-    EffectPreset, LinearFrame, NeverAbort, OverlayDrawCmd, OverlayMotionResult, OverlaySession,
-    OverlaySpec, ParamSet, ParamValue, PreMultiplication, RectD, RectI, RenderContext,
-    RenderInputs, StudioRenderSource, StudioSession, StudioStack, UpdateStatus,
-    check_default_updates, compose_split_comparison, safe_clamp_f32,
+    EffectPreset, LinearFrame, NeverAbort, OverlayDrawCmd, OverlayModifiers, OverlayMotionResult,
+    OverlaySession, OverlaySpec, ParamSet, ParamValue, PreMultiplication, RectD, RectI,
+    RenderContext, RenderInputs, StudioRenderSource, StudioSession, StudioStack, UpdateStatus,
+    check_default_updates, compose_split_comparison, format_handle_readout, safe_clamp_f32,
 };
 
 use crate::catalog::{StudioCatalog, WorkspaceTemplate};
@@ -51,6 +51,156 @@ impl PreviewResolution {
     }
 }
 
+/// Composition and broadcast reference guides painted directly over the video preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewGuideMode {
+    None,
+    RuleOfThirds,
+    SafeAreas,
+    CrosshairGrid,
+}
+
+impl PreviewGuideMode {
+    /// Cycles to the next guide mode (`Off -> Rule of Thirds -> Broadcast Safe -> Center + Grid -> Off`).
+    #[must_use]
+    pub const fn cycle(self) -> Self {
+        match self {
+            Self::None => Self::RuleOfThirds,
+            Self::RuleOfThirds => Self::SafeAreas,
+            Self::SafeAreas => Self::CrosshairGrid,
+            Self::CrosshairGrid => Self::None,
+        }
+    }
+
+    /// Short HUD label for the active guide overlay.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "Guides: Off",
+            Self::RuleOfThirds => "Thirds",
+            Self::SafeAreas => "Safe Areas",
+            Self::CrosshairGrid => "Grid",
+        }
+    }
+}
+
+/// Interactive camera state (zoom + pan) for the central video preview viewport.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewportViewState {
+    /// When `true`, automatically scales the frame to fill the viewport with zero pan.
+    pub fit_mode: bool,
+    /// Explicit pixel zoom scale when `fit_mode == false` (`0.25..=8.0`).
+    pub zoom: f32,
+    /// Screen-space pan offset in logical pixels relative to viewport center.
+    pub pan: [f32; 2],
+}
+
+impl Default for ViewportViewState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ViewportViewState {
+    pub const MIN_ZOOM: f32 = 0.25;
+    pub const MAX_ZOOM: f32 = 8.0;
+
+    /// Initializes the viewport fitted cleanly inside the center panel.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            fit_mode: true,
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+        }
+    }
+
+    /// Resets the viewport to Fit mode with zero pan.
+    pub fn reset_fit(&mut self) {
+        self.fit_mode = true;
+        self.zoom = 1.0;
+        self.pan = [0.0, 0.0];
+    }
+
+    /// Switches to an explicit pixel zoom scale (`0.5` = 50%, `1.0` = 100%, `2.0` = 200%).
+    pub fn set_exact_zoom(&mut self, zoom: f32) {
+        self.fit_mode = false;
+        self.zoom = safe_clamp_f32(zoom, Self::MIN_ZOOM, Self::MAX_ZOOM);
+    }
+
+    /// Computes the active display scale factor for `tex_size` inside `avail_size`.
+    #[must_use]
+    pub fn effective_scale(&self, avail_size: [f32; 2], tex_size: [f32; 2]) -> f32 {
+        let tw = tex_size[0].max(1.0);
+        let th = tex_size[1].max(1.0);
+        let aw = avail_size[0].max(1.0);
+        let ah = avail_size[1].max(1.0);
+        if self.fit_mode {
+            (aw / tw).min(ah / th).max(0.05)
+        } else {
+            safe_clamp_f32(self.zoom, Self::MIN_ZOOM, Self::MAX_ZOOM)
+        }
+    }
+
+    /// Zooms smoothly by `factor`, keeping the frame point under `cursor_from_center` stationary.
+    pub fn zoom_around_cursor(
+        &mut self,
+        factor: f32,
+        cursor_from_center: [f32; 2],
+        avail_size: [f32; 2],
+        tex_size: [f32; 2],
+    ) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let old_scale = self.effective_scale(avail_size, tex_size);
+        let new_scale = safe_clamp_f32(old_scale * factor, Self::MIN_ZOOM, Self::MAX_ZOOM);
+        let ratio = if old_scale > 1e-6 {
+            new_scale / old_scale
+        } else {
+            1.0
+        };
+        let cx = if cursor_from_center[0].is_finite() {
+            cursor_from_center[0]
+        } else {
+            0.0
+        };
+        let cy = if cursor_from_center[1].is_finite() {
+            cursor_from_center[1]
+        } else {
+            0.0
+        };
+
+        self.fit_mode = false;
+        self.zoom = new_scale;
+        self.pan[0] = cx - (cx - self.pan[0]) * ratio;
+        self.pan[1] = cy - (cy - self.pan[1]) * ratio;
+        self.clamp_pan(avail_size, tex_size);
+    }
+
+    /// Pans the preview image by screen-space delta `(dx, dy)` in logical pixels.
+    pub fn pan_by(&mut self, dx: f32, dy: f32, avail_size: [f32; 2], tex_size: [f32; 2]) {
+        if !dx.is_finite() || !dy.is_finite() {
+            return;
+        }
+        if self.fit_mode {
+            self.zoom = self.effective_scale(avail_size, tex_size);
+            self.fit_mode = false;
+        }
+        self.pan[0] += dx;
+        self.pan[1] += dy;
+        self.clamp_pan(avail_size, tex_size);
+    }
+
+    fn clamp_pan(&mut self, avail_size: [f32; 2], tex_size: [f32; 2]) {
+        let scale = self.effective_scale(avail_size, tex_size);
+        let half_w = (tex_size[0].max(1.0) * scale) * 0.5 + avail_size[0].max(1.0) * 0.35;
+        let half_h = (tex_size[1].max(1.0) * scale) * 0.5 + avail_size[1].max(1.0) * 0.35;
+        self.pan[0] = safe_clamp_f32(self.pan[0], -half_w, half_w);
+        self.pan[1] = safe_clamp_f32(self.pan[1], -half_h, half_h);
+    }
+}
+
 /// Non-blocking UI state for the opt-in GitHub Releases update checker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateCheckUiState {
@@ -75,8 +225,14 @@ pub struct StudioAppState {
     pub preview_res: PreviewResolution,
     pub split_enabled: bool,
     pub split_u: f32,
+    pub dragging_split: bool,
+    pub hovering_split: bool,
     pub scopes_enabled: bool,
     pub show_overlay_handles: bool,
+    pub viewport: ViewportViewState,
+    pub guide_mode: PreviewGuideMode,
+    pub last_cursor_uv: Option<[f64; 2]>,
+    pub active_handle_readout: Option<String>,
     pub suite_filter: Option<String>,
     pub search_query: String,
     pub session_path: Option<PathBuf>,
@@ -124,8 +280,14 @@ impl StudioAppState {
             preview_res: PreviewResolution::Medium360p,
             split_enabled: false,
             split_u: 0.5,
+            dragging_split: false,
+            hovering_split: false,
             scopes_enabled: false,
             show_overlay_handles: true,
+            viewport: ViewportViewState::new(),
+            guide_mode: PreviewGuideMode::None,
+            last_cursor_uv: None,
+            active_handle_readout: None,
             suite_filter: None,
             search_query: String::new(),
             session_path: None,
@@ -485,6 +647,18 @@ impl StudioAppState {
         Some((spec, cmds))
     }
 
+    /// Returns `(handle_label, formatted_value_readout)` for `handle_idx` on the selected node.
+    #[must_use]
+    pub fn handle_label_and_readout(&self, handle_idx: usize) -> Option<(String, String)> {
+        let node = self.selected_node_ref()?;
+        let entry = self.catalog.get(&node.plugin_id)?;
+        let spec = entry.plugin.overlay_spec(&node.params)?;
+        let handle = spec.handles.get(handle_idx)?;
+        let readout = format_handle_readout(handle, &node.params, &entry.descriptor.params)
+            .unwrap_or_default();
+        Some((handle.label.clone(), readout))
+    }
+
     /// Handles pointer press on the preview canvas in canonical normalized OpenFX UV (`[0..1]`, Y-up).
     pub fn pointer_down(&mut self, norm_pos: [f64; 2], hit_radius_uv: [f64; 2]) -> bool {
         if !self.show_overlay_handles {
@@ -502,17 +676,104 @@ impl StudioAppState {
         let Some(spec) = entry.plugin.overlay_spec(&node.params) else {
             return false;
         };
-        self.overlay.pen_down(
+        let captured = self.overlay.pen_down(
             norm_pos,
             &spec,
             &node.params,
             &entry.descriptor.params,
             hit_radius_uv,
-        )
+        );
+        if captured
+            && let Some(active_idx) = self.overlay.active()
+            && let Some((label, val)) = self.handle_label_and_readout(active_idx)
+        {
+            self.active_handle_readout = Some(if val.is_empty() {
+                label
+            } else {
+                format!("{label}: {val}")
+            });
+        }
+        captured
     }
 
-    /// Handles pointer movement/drag on the preview canvas in normalized OpenFX UV (`[0..1]`, Y-up).
+    /// Handles pointer movement/drag on the preview canvas with default (no) modifiers.
     pub fn pointer_motion(&mut self, norm_pos: [f64; 2], hit_radius_uv: [f64; 2]) -> bool {
+        self.pointer_motion_with_modifiers(norm_pos, hit_radius_uv, OverlayModifiers::default())
+    }
+
+    /// Handles pointer movement/drag on the preview canvas with keyboard modifiers (`Shift`/`Alt`/`Ctrl`).
+    pub fn pointer_motion_with_modifiers(
+        &mut self,
+        norm_pos: [f64; 2],
+        hit_radius_uv: [f64; 2],
+        modifiers: OverlayModifiers,
+    ) -> bool {
+        if !self.show_overlay_handles {
+            self.active_handle_readout = None;
+            return false;
+        }
+        let Some(idx) = self.selected_node else {
+            self.active_handle_readout = None;
+            return false;
+        };
+        let Some(plugin_id) = self.stack.nodes.get(idx).map(|n| n.plugin_id.clone()) else {
+            return false;
+        };
+        let Some(entry) = self.catalog.get(&plugin_id) else {
+            return false;
+        };
+        let Some(node_params) = self.stack.nodes.get(idx).map(|n| n.params.clone()) else {
+            return false;
+        };
+        let Some(spec) = entry.plugin.overlay_spec(&node_params) else {
+            self.active_handle_readout = None;
+            return false;
+        };
+
+        match self.overlay.pen_motion_with_modifiers(
+            norm_pos,
+            &spec,
+            &node_params,
+            &entry.descriptor.params,
+            hit_radius_uv,
+            modifiers,
+        ) {
+            OverlayMotionResult::Updated { updates, readout } => {
+                if let Some(node) = self.stack.nodes.get_mut(idx) {
+                    for u in updates {
+                        node.params.insert(u.param_name, u.value);
+                    }
+                    self.dirty = true;
+                }
+                let label = self
+                    .overlay
+                    .active()
+                    .and_then(|h_idx| spec.handles.get(h_idx))
+                    .map(|h| h.label.as_str())
+                    .unwrap_or("Handle");
+                self.active_handle_readout = Some(format!("{label}: {readout}"));
+                true
+            }
+            OverlayMotionResult::HoverChanged => {
+                self.active_handle_readout = self
+                    .overlay
+                    .hovered()
+                    .and_then(|h_idx| self.handle_label_and_readout(h_idx))
+                    .map(|(label, val)| {
+                        if val.is_empty() {
+                            label
+                        } else {
+                            format!("{label}: {val}")
+                        }
+                    });
+                true
+            }
+            OverlayMotionResult::NoChange => false,
+        }
+    }
+
+    /// Resets the handle under `norm_pos` back to its descriptor default value(s).
+    pub fn reset_handle_at(&mut self, norm_pos: [f64; 2], hit_radius_uv: [f64; 2]) -> bool {
         if !self.show_overlay_handles {
             return false;
         }
@@ -532,28 +793,73 @@ impl StudioAppState {
             return false;
         };
 
-        match self.overlay.pen_motion(
+        let Some((label, updates)) = self.overlay.reset_handle_at(
             norm_pos,
             &spec,
             &node_params,
             &entry.descriptor.params,
             hit_radius_uv,
-        ) {
-            OverlayMotionResult::Dragged { param_name, value } => {
-                if let Some(node) = self.stack.nodes.get_mut(idx) {
-                    node.params.insert(param_name, ParamValue::Point2D(value));
-                    self.dirty = true;
-                }
-                true
+        ) else {
+            return false;
+        };
+
+        if let Some(node) = self.stack.nodes.get_mut(idx) {
+            for u in updates {
+                node.params.insert(u.param_name, u.value);
             }
-            OverlayMotionResult::HoverChanged => true,
-            OverlayMotionResult::NoChange => false,
+            self.dirty = true;
+            self.status_message = format!("Reset '{label}' to default.");
+            self.active_handle_readout = None;
+            return true;
         }
+        false
     }
 
-    /// Ends any active handle drag on pointer release.
+    /// Resets the currently hovered (or active) handle back to its descriptor default value(s).
+    pub fn reset_hovered_handle(&mut self) -> bool {
+        if !self.show_overlay_handles {
+            return false;
+        }
+        let Some(idx) = self.selected_node else {
+            return false;
+        };
+        let Some(plugin_id) = self.stack.nodes.get(idx).map(|n| n.plugin_id.clone()) else {
+            return false;
+        };
+        let Some(entry) = self.catalog.get(&plugin_id) else {
+            return false;
+        };
+        let Some(node_params) = self.stack.nodes.get(idx).map(|n| n.params.clone()) else {
+            return false;
+        };
+        let Some(spec) = entry.plugin.overlay_spec(&node_params) else {
+            return false;
+        };
+
+        let Some((label, updates)) = self
+            .overlay
+            .reset_hovered_handle(&spec, &entry.descriptor.params)
+        else {
+            return false;
+        };
+
+        if let Some(node) = self.stack.nodes.get_mut(idx) {
+            for u in updates {
+                node.params.insert(u.param_name, u.value);
+            }
+            self.dirty = true;
+            self.status_message = format!("Reset '{label}' to default.");
+            self.active_handle_readout = None;
+            return true;
+        }
+        false
+    }
+
+    /// Ends any active handle or split-divider drag on pointer release.
     pub fn pointer_up(&mut self) -> bool {
-        self.overlay.pen_up()
+        let was_split = self.dragging_split;
+        self.dragging_split = false;
+        self.overlay.pen_up() || was_split
     }
 
     /// Updates preview resolution and invalidates cached procedural plates.

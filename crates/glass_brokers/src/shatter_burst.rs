@@ -5,7 +5,7 @@ use core::f32::consts::TAU;
 
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
-    IdentityClip, LinearFrame, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
+    IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
     RenderContext, RenderInputs, Rgba32F, hash_2d, render_rows_parallel, safe_clamp_f32,
     safe_div_f32,
 };
@@ -477,15 +477,31 @@ impl EffectPlugin for ShatterBurstEffect {
     }
 
     fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
-        Some(OverlaySpec {
-            handles: vec![
+        Some(OverlaySpec::new(
+            vec![
                 OverlayHandle::new("impact_point", "Impact")
                     .with_shape(HandleShape::Crosshair)
                     .with_color([1.0, 0.38, 0.18, 1.0]),
+                OverlayHandle::radius(
+                    "blast_radius",
+                    "Blast Radius",
+                    Some("impact_point"),
+                    [0.5, 0.5],
+                    35.0,
+                    0.45,
+                )
+                .with_color([1.0, 0.66, 0.20, 1.0]),
             ],
-            segments: Vec::new(),
-            closed_loop: false,
-        })
+            Vec::new(),
+            vec![OverlayGuide::Circle {
+                center_handle: Some(0),
+                center_fallback: [0.5, 0.5],
+                radius_param: "blast_radius".to_owned(),
+                radius_scale: 0.45,
+                color: [1.0, 0.52, 0.18, 0.78],
+                dashed: true,
+            }],
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

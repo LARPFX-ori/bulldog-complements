@@ -2,8 +2,9 @@
 
 use bulldog_core::{
     AuxClipDescriptor, BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor,
-    EffectPlugin, IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RenderContext,
-    RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    EffectPlugin, IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySpec,
+    ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F, render_rows_parallel,
+    safe_clamp_f32, safe_div_f32,
 };
 
 /// OpenFX identifier for the Caeruleus Nebulosus Split Layout multi-clip plugin.
@@ -130,6 +131,31 @@ impl EffectPlugin for SplitLayoutEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, params: &ParamSet) -> Option<OverlaySpec> {
+        let split_x = params.get_double("split_position", 0.5, 0.0, 1.0);
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::vertical_line("split_position", "Split Position", 0.5),
+                OverlayHandle::angle(
+                    "angle_deg",
+                    "Divider Angle",
+                    None,
+                    [split_x, 0.5],
+                    0.16,
+                    0.0,
+                )
+                .with_color([0.45, 0.92, 1.0, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::VerticalRule {
+                x_param: "split_position".to_owned(),
+                angle_param: Some("angle_deg".to_owned()),
+                color: [1.0, 0.80, 0.22, 0.88],
+                dashed: false,
+            }],
+        ))
     }
 
     fn aux_clips(&self) -> Vec<AuxClipDescriptor> {

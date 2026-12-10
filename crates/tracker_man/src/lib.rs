@@ -27,9 +27,9 @@ pub use wire_erase::{WIRE_ERASE_ID, WireEraseEffect};
 
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
-    IdentityClip, LinearFrame, OverlayHandle, OverlaySegment, OverlaySpec, ParamDescriptor,
-    ParamSet, RenderContext, RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32,
-    safe_div_f32, sanitize_f32,
+    IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySegment, OverlaySpec,
+    ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F, render_rows_parallel,
+    safe_clamp_f32, safe_div_f32, sanitize_f32,
 };
 
 /// OpenFX identifier for the TrackerMan Planar Transform effect.
@@ -100,6 +100,38 @@ impl EffectPlugin for PlanarTransformEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::new("center", "Pivot")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([0.15, 0.90, 1.0, 1.0]),
+                OverlayHandle::offset2d("translate", "Translate", Some("center"), [0.5, 0.5], 1.0)
+                    .with_color([0.25, 0.95, 0.55, 1.0]),
+                OverlayHandle::angle(
+                    "rotation_deg",
+                    "Rotate",
+                    Some("center"),
+                    [0.5, 0.5],
+                    0.18,
+                    0.0,
+                )
+                .with_color([0.45, 0.92, 1.0, 1.0]),
+                OverlayHandle::radius("scale", "Scale", Some("center"), [0.5, 0.5], 90.0, 0.20)
+                    .with_color([1.0, 0.78, 0.22, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::Circle {
+                center_handle: Some(0),
+                center_fallback: [0.5, 0.5],
+                radius_param: "scale".to_owned(),
+                radius_scale: 0.20,
+                color: [1.0, 0.78, 0.22, 0.65],
+                dashed: true,
+            }],
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
@@ -307,6 +339,34 @@ impl EffectPlugin for LensUndistortEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::new("center", "Optical Center")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([0.15, 0.90, 1.0, 1.0]),
+                OverlayHandle::radius(
+                    "zoom",
+                    "Framing Zoom",
+                    Some("center"),
+                    [0.5, 0.5],
+                    0.0,
+                    0.22,
+                )
+                .with_color([1.0, 0.76, 0.22, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::Circle {
+                center_handle: Some(0),
+                center_fallback: [0.5, 0.5],
+                radius_param: "zoom".to_owned(),
+                radius_scale: 0.22,
+                color: [1.0, 0.76, 0.22, 0.70],
+                dashed: true,
+            }],
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
@@ -561,23 +621,26 @@ impl EffectPlugin for CornerInsertEffect {
 
     fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
         let col = [0.15, 0.90, 1.0, 1.0];
-        Some(OverlaySpec::polygon(
-            vec![
-                OverlayHandle::new("bottom_left", "Bottom Left")
-                    .with_color(col)
-                    .with_shape(HandleShape::Square),
-                OverlayHandle::new("bottom_right", "Bottom Right")
-                    .with_color(col)
-                    .with_shape(HandleShape::Square),
-                OverlayHandle::new("top_right", "Top Right")
-                    .with_color(col)
-                    .with_shape(HandleShape::Square),
-                OverlayHandle::new("top_left", "Top Left")
-                    .with_color(col)
-                    .with_shape(HandleShape::Square),
-            ],
-            col,
-        ))
+        Some(
+            OverlaySpec::polygon(
+                vec![
+                    OverlayHandle::new("bottom_left", "Bottom Left")
+                        .with_color(col)
+                        .with_shape(HandleShape::Square),
+                    OverlayHandle::new("bottom_right", "Bottom Right")
+                        .with_color(col)
+                        .with_shape(HandleShape::Square),
+                    OverlayHandle::new("top_right", "Top Right")
+                        .with_color(col)
+                        .with_shape(HandleShape::Square),
+                    OverlayHandle::new("top_left", "Top Left")
+                        .with_color(col)
+                        .with_shape(HandleShape::Square),
+                ],
+                col,
+            )
+            .with_group_move("Move Quad"),
+        )
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
@@ -877,11 +940,7 @@ impl EffectPlugin for MeshWarpEffect {
                 dashed: false,
             })
             .collect();
-        Some(OverlaySpec {
-            handles,
-            segments,
-            closed_loop: false,
-        })
+        Some(OverlaySpec::new(handles, segments, Vec::new()).with_group_move("Move Mesh"))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

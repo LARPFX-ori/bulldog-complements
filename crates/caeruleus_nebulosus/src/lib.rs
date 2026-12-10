@@ -43,9 +43,10 @@ use core::f32::consts::{PI, TAU};
 
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs, Rgba32F,
-    normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f32,
+    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
+    IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
+    RectD, RenderContext, RenderInputs, Rgba32F, normalized_radius_to_pixels, render_rows_parallel,
+    safe_clamp_f32, safe_div_f32, sanitize_f32,
 };
 
 /// OpenFX identifier for the Caeruleus Nebulosus Letterbox Matte utility.
@@ -395,6 +396,47 @@ impl EffectPlugin for ShapeMatteEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, params: &ParamSet) -> Option<OverlaySpec> {
+        let shape = params.get_choice("shape", 0, SHAPE_KINDS.len());
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::new("center", "Center")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([0.18, 0.90, 1.0, 1.0]),
+                OverlayHandle::box_corner_xy(
+                    "width",
+                    "height",
+                    "Size",
+                    "center",
+                    true,
+                    [0.5625, 1.0],
+                    Some("rotation"),
+                )
+                .with_color([1.0, 0.78, 0.22, 1.0]),
+                OverlayHandle::angle(
+                    "rotation",
+                    "Rotation",
+                    Some("center"),
+                    [0.5, 0.5],
+                    0.20,
+                    90.0,
+                )
+                .with_color([0.45, 0.95, 0.68, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::BoxXY {
+                center_handle: 0,
+                width_param: "width".to_owned(),
+                height_param: "height".to_owned(),
+                rotation_param: Some("rotation".to_owned()),
+                scale: [0.5625, 1.0],
+                ellipse: shape == 0,
+                color: [1.0, 0.78, 0.22, 0.85],
+                dashed: false,
+            }],
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
@@ -766,6 +808,29 @@ impl EffectPlugin for InsetFrameEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::new("position", "Card Position")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([0.18, 0.90, 1.0, 1.0]),
+                OverlayHandle::radius("scale", "Scale", Some("position"), [0.5, 0.5], 45.0, 0.5)
+                    .with_color([1.0, 0.78, 0.22, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::BoxXY {
+                center_handle: 0,
+                width_param: "scale".to_owned(),
+                height_param: "scale".to_owned(),
+                rotation_param: None,
+                scale: [1.0, 1.0],
+                ellipse: false,
+                color: [1.0, 0.78, 0.22, 0.82],
+                dashed: false,
+            }],
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

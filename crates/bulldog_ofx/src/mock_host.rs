@@ -34,12 +34,12 @@ use crate::abi::{
     K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_FROM, K_OFX_IMAGE_EFFECT_SUITE, K_OFX_IMAGE_OPAQUE,
     K_OFX_IMAGE_PREMULTIPLIED, K_OFX_IMAGE_PROP_BOUNDS, K_OFX_IMAGE_PROP_DATA,
     K_OFX_IMAGE_PROP_ROW_BYTES, K_OFX_IMAGE_UNPREMULTIPLIED, K_OFX_INTERACT_ACTION_DRAW,
-    K_OFX_INTERACT_ACTION_LOSE_FOCUS, K_OFX_INTERACT_ACTION_PEN_DOWN,
-    K_OFX_INTERACT_ACTION_PEN_MOTION, K_OFX_INTERACT_ACTION_PEN_UP,
+    K_OFX_INTERACT_ACTION_KEY_DOWN, K_OFX_INTERACT_ACTION_KEY_UP, K_OFX_INTERACT_ACTION_LOSE_FOCUS,
+    K_OFX_INTERACT_ACTION_PEN_DOWN, K_OFX_INTERACT_ACTION_PEN_MOTION, K_OFX_INTERACT_ACTION_PEN_UP,
     K_OFX_INTERACT_PROP_PEN_POSITION, K_OFX_INTERACT_PROP_PIXEL_SCALE,
     K_OFX_INTERACT_PROP_SLAVE_TO_PARAM, K_OFX_INTERACT_SUITE, K_OFX_PARAM_PROP_DEFAULT,
-    K_OFX_PARAMETER_SUITE, K_OFX_PROP_EFFECT_INSTANCE, K_OFX_PROP_NAME, K_OFX_PROP_TIME,
-    K_OFX_PROPERTY_SUITE, K_OFX_STAT_ERR_BAD_HANDLE, K_OFX_STAT_ERR_BAD_INDEX,
+    K_OFX_PARAMETER_SUITE, K_OFX_PROP_EFFECT_INSTANCE, K_OFX_PROP_KEY_SYM, K_OFX_PROP_NAME,
+    K_OFX_PROP_TIME, K_OFX_PROPERTY_SUITE, K_OFX_STAT_ERR_BAD_HANDLE, K_OFX_STAT_ERR_BAD_INDEX,
     K_OFX_STAT_ERR_UNKNOWN, K_OFX_STAT_FAILED, K_OFX_STAT_OK, OfxHost, OfxImageClipHandle,
     OfxImageEffectHandle, OfxImageEffectSuiteV1, OfxInteractHandle, OfxInteractSuiteV1,
     OfxParamHandle, OfxParamSetHandle, OfxParameterSuiteV1, OfxPlugin, OfxPropertySetHandle,
@@ -83,6 +83,8 @@ struct MockEffectState {
     clips: BTreeMap<String, Box<MockClip>>,
     aborted: bool,
     released_images: usize,
+    edit_begin_count: usize,
+    edit_end_count: usize,
 }
 
 struct MockInteractState {
@@ -90,7 +92,7 @@ struct MockInteractState {
     redraw_count: usize,
 }
 
-/// Result returned by [`run_mock_interact_drag`].
+/// Result returned by [`run_mock_interact_drag`] and [`run_mock_interact_drag_with_keys`].
 #[derive(Debug, Clone)]
 pub struct MockInteractReport {
     pub has_overlay_interact: bool,
@@ -103,12 +105,15 @@ pub struct MockInteractReport {
     pub draw_status: OfxStatus,
     pub destroy_status: OfxStatus,
     pub redraw_count: usize,
+    pub edit_begin_count: usize,
+    pub edit_end_count: usize,
     pub updated_point: Option<[f64; 2]>,
+    pub updated_double: Option<f64>,
 }
 
 /// Exercises an exported plugin's OpenFX 1.4 `OfxInteractSuiteV1` overlay lifecycle:
 /// `Describe` -> `CreateInstance` -> `PenDown(start)` -> `PenMotion(end)` -> `Draw` ->
-/// `PenUp` -> `LoseFocus` -> `DestroyInstance`, returning the updated `Point2D` parameter value.
+/// `PenUp` -> `LoseFocus` -> `DestroyInstance`, returning the updated parameter value.
 ///
 /// # Safety
 /// `plugin_ptr` must be a valid pointer returned by `OfxGetPlugin`.
@@ -119,6 +124,37 @@ pub unsafe fn run_mock_interact_drag(
     start_canonical: [f64; 2],
     end_canonical: [f64; 2],
     target_param: &str,
+) -> Option<MockInteractReport> {
+    // SAFETY: Caller upholds `plugin_ptr` validity.
+    unsafe {
+        run_mock_interact_drag_with_keys(
+            plugin_ptr,
+            context,
+            frame_size,
+            start_canonical,
+            end_canonical,
+            target_param,
+            &[],
+            None,
+        )
+    }
+}
+
+/// Exercises an exported plugin's OpenFX 1.4 `OfxInteractSuiteV1` overlay lifecycle with optional
+/// modifier keys held during the drag and an optional shortcut key pressed after release.
+///
+/// # Safety
+/// `plugin_ptr` must be a valid pointer returned by `OfxGetPlugin`.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn run_mock_interact_drag_with_keys(
+    plugin_ptr: *const OfxPlugin,
+    context: EffectContext,
+    frame_size: [u32; 2],
+    start_canonical: [f64; 2],
+    end_canonical: [f64; 2],
+    target_param: &str,
+    hold_keys: &[c_int],
+    press_key_after_drag: Option<c_int>,
 ) -> Option<MockInteractReport> {
     if plugin_ptr.is_null() {
         return None;
@@ -145,6 +181,8 @@ pub unsafe fn run_mock_interact_drag(
         clips: BTreeMap::new(),
         aborted: false,
         released_images: 0,
+        edit_begin_count: 0,
+        edit_end_count: 0,
     });
     let state_ptr = core::ptr::from_mut(state.as_mut()).cast::<c_void>();
 
@@ -262,7 +300,10 @@ pub unsafe fn run_mock_interact_drag(
             draw_status: K_OFX_STAT_OK,
             destroy_status: K_OFX_STAT_OK,
             redraw_count: 0,
+            edit_begin_count: 0,
+            edit_end_count: 0,
             updated_point: None,
+            updated_double: None,
         });
     }
 
@@ -326,6 +367,25 @@ pub unsafe fn run_mock_interact_drag(
         args
     };
 
+    let mk_key_args = |keysym: c_int| -> Box<MockPropertySet> {
+        let mut args = Box::new(MockPropertySet::default());
+        args.ints.insert(
+            (K_OFX_PROP_KEY_SYM.to_str().unwrap_or("").to_owned(), 0),
+            keysym,
+        );
+        args.doubles
+            .insert((K_OFX_PROP_TIME.to_str().unwrap_or("").to_owned(), 0), 0.0);
+        args
+    };
+
+    for &k in hold_keys {
+        let mut k_args = mk_key_args(k);
+        let _ = call_interact(
+            K_OFX_INTERACT_ACTION_KEY_DOWN,
+            core::ptr::from_mut(k_args.as_mut()).cast::<c_void>(),
+        );
+    }
+
     let mut down_args = mk_pen_args(start_canonical);
     let pen_down_status = call_interact(
         K_OFX_INTERACT_ACTION_PEN_DOWN,
@@ -345,16 +405,39 @@ pub unsafe fn run_mock_interact_drag(
     );
 
     let pen_up_status = call_interact(K_OFX_INTERACT_ACTION_PEN_UP, ptr::null_mut());
+
+    for &k in hold_keys {
+        let mut k_args = mk_key_args(k);
+        let _ = call_interact(
+            K_OFX_INTERACT_ACTION_KEY_UP,
+            core::ptr::from_mut(k_args.as_mut()).cast::<c_void>(),
+        );
+    }
+
+    if let Some(k) = press_key_after_drag {
+        let mut k_args = mk_key_args(k);
+        let _ = call_interact(
+            K_OFX_INTERACT_ACTION_KEY_DOWN,
+            core::ptr::from_mut(k_args.as_mut()).cast::<c_void>(),
+        );
+    }
+
     let _ = call_interact(K_OFX_INTERACT_ACTION_LOSE_FOCUS, ptr::null_mut());
     let destroy_status = call_interact(K_OFX_ACTION_DESTROY_INSTANCE, ptr::null_mut());
 
     let def_key = K_OFX_PARAM_PROP_DEFAULT.to_str().unwrap_or("").to_owned();
     let updated_point = state.params.get(target_param).and_then(|p| {
         let x = p.props.doubles.get(&(def_key.clone(), 0)).copied()?;
-        let y = p.props.doubles.get(&(def_key, 1)).copied()?;
+        let y = p.props.doubles.get(&(def_key.clone(), 1)).copied()?;
         Some([x, y])
     });
+    let updated_double = state
+        .params
+        .get(target_param)
+        .and_then(|p| p.props.doubles.get(&(def_key, 0)).copied());
     let redraw_count = interact_state.redraw_count;
+    let edit_begin_count = state.edit_begin_count;
+    let edit_end_count = state.edit_end_count;
 
     let _ = call_main(
         K_OFX_ACTION_DESTROY_INSTANCE,
@@ -380,7 +463,10 @@ pub unsafe fn run_mock_interact_drag(
         draw_status,
         destroy_status,
         redraw_count,
+        edit_begin_count,
+        edit_end_count,
         updated_point,
+        updated_double,
     })
 }
 
@@ -514,6 +600,8 @@ pub unsafe fn run_mock_lifecycle_with_options(
         clips: BTreeMap::new(),
         aborted: request.aborted,
         released_images: 0,
+        edit_begin_count: 0,
+        edit_end_count: 0,
     });
     let state_ptr = core::ptr::from_mut(state.as_mut()).cast::<c_void>();
 
@@ -920,8 +1008,8 @@ static PARAM_SUITE: OfxParameterSuiteV1 = OfxParameterSuiteV1 {
     param_delete_key: None,
     param_delete_all_keys: None,
     param_copy: None,
-    param_edit_begin: None,
-    param_edit_end: None,
+    param_edit_begin: Some(mock_param_edit_begin),
+    param_edit_end: Some(mock_param_edit_end),
 };
 
 static INTERACT_SUITE: OfxInteractSuiteV1 = OfxInteractSuiteV1 {
@@ -1431,6 +1519,29 @@ unsafe extern "C" fn mock_param_get_handle(
     K_OFX_STAT_OK
 }
 
+unsafe extern "C" fn mock_param_edit_begin(
+    param_set: OfxParamSetHandle,
+    _name: *const c_char,
+) -> OfxStatus {
+    if param_set.is_null() {
+        return K_OFX_STAT_ERR_BAD_HANDLE;
+    }
+    // SAFETY: `param_set` points to `MockEffectState`.
+    let state = unsafe { &mut *param_set.cast::<MockEffectState>() };
+    state.edit_begin_count = state.edit_begin_count.saturating_add(1);
+    K_OFX_STAT_OK
+}
+
+unsafe extern "C" fn mock_param_edit_end(param_set: OfxParamSetHandle) -> OfxStatus {
+    if param_set.is_null() {
+        return K_OFX_STAT_ERR_BAD_HANDLE;
+    }
+    // SAFETY: `param_set` points to `MockEffectState`.
+    let state = unsafe { &mut *param_set.cast::<MockEffectState>() };
+    state.edit_end_count = state.edit_end_count.saturating_add(1);
+    K_OFX_STAT_OK
+}
+
 unsafe extern "C" fn mock_param_get_property_set(
     param: OfxParamHandle,
     prop_handle: *mut OfxPropertySetHandle,
@@ -1867,5 +1978,163 @@ mod tests {
         let updated = report.updated_point.expect("anchor point must be updated");
         assert!((updated[0] - 0.60).abs() < 1e-6, "x={}", updated[0]);
         assert!((updated[1] - 0.75).abs() < 1e-6, "y={}", updated[1]);
+        assert_eq!(report.edit_begin_count, 1);
+        assert_eq!(report.edit_end_count, 1);
+    }
+
+    #[test]
+    fn overlay_interact_supports_double_angle_shift_snap_and_r_reset() {
+        use crate::abi::{K_OFX_KEY_LOWER_R, K_OFX_KEY_SHIFT_L};
+
+        mod gizmo_test_suite {
+            use bulldog_core::{
+                BufferPool, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, LinearFrame,
+                OverlayGuide, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet, RenderContext,
+                RenderInputs,
+            };
+
+            struct AngleRadiusPlugin;
+
+            impl EffectPlugin for AngleRadiusPlugin {
+                fn descriptor(&self) -> EffectDescriptor {
+                    EffectDescriptor {
+                        identifier: "br.com.bulldog.complements.test.angle_radius".to_owned(),
+                        label: "Angle Radius Test".to_owned(),
+                        grouping: "Bulldog Test".to_owned(),
+                        description: "Tests Double angle/radius gizmos across OfxInteractSuiteV1"
+                            .to_owned(),
+                        version_major: 1,
+                        version_minor: 0,
+                        context: EffectContext::Filter,
+                        params: vec![
+                            ParamDescriptor::point2d(
+                                "center",
+                                "Center",
+                                "Center",
+                                [0.5, 0.5],
+                                [0.0, 0.0],
+                                [1.0, 1.0],
+                            ),
+                            ParamDescriptor::double(
+                                "angle_deg",
+                                "Angle",
+                                "Angle in degrees",
+                                0.0,
+                                -180.0,
+                                180.0,
+                            ),
+                            ParamDescriptor::double("radius", "Radius", "Radius", 0.25, 0.05, 0.8),
+                        ],
+                    }
+                }
+
+                fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+                    Some(OverlaySpec::new(
+                        vec![
+                            OverlayHandle::new("center", "Center"),
+                            OverlayHandle::angle(
+                                "angle_deg",
+                                "Angle",
+                                Some("center"),
+                                [0.5, 0.5],
+                                0.20,
+                                0.0,
+                            ),
+                            OverlayHandle::radius(
+                                "radius",
+                                "Radius",
+                                Some("center"),
+                                [0.5, 0.5],
+                                90.0,
+                                1.0,
+                            ),
+                        ],
+                        Vec::new(),
+                        vec![OverlayGuide::Circle {
+                            center_handle: Some(0),
+                            center_fallback: [0.5, 0.5],
+                            radius_param: "radius".to_owned(),
+                            radius_scale: 1.0,
+                            color: [1.0, 0.8, 0.2, 0.8],
+                            dashed: true,
+                        }],
+                    ))
+                }
+
+                fn render(
+                    &self,
+                    inputs: &RenderInputs<'_>,
+                    output: &mut LinearFrame,
+                    _params: &ParamSet,
+                    _ctx: &RenderContext<'_>,
+                    _pool: &mut BufferPool,
+                ) -> CoreResult<()> {
+                    if let Some(src) = inputs.source {
+                        output.copy_from(src)
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
+
+            crate::register_ofx_suite!((
+                TEST_ANGLE_RADIUS,
+                c"br.com.bulldog.complements.test.angle_radius",
+                1,
+                0,
+                || Box::new(AngleRadiusPlugin)
+            ));
+        }
+
+        assert_eq!(gizmo_test_suite::ofx_plugin_count(), 1);
+
+        // Frame 200x200 => center=(100,100), angle handle at 0 deg, arm 0.20 => (140, 100).
+        // Dragging to ~42 deg with Shift held snaps angle_deg cleanly to 45.0 deg.
+        let target_x = 100.0 + 40.0 * 42.0_f64.to_radians().cos();
+        let target_y = 100.0 + 40.0 * 42.0_f64.to_radians().sin();
+        // SAFETY: `gizmo_test_suite::ofx_plugin(0)` returns a valid static `OfxPlugin`.
+        let snap_report = unsafe {
+            run_mock_interact_drag_with_keys(
+                gizmo_test_suite::ofx_plugin(0),
+                EffectContext::Filter,
+                [200, 200],
+                [140.0, 100.0],
+                [target_x, target_y],
+                "angle_deg",
+                &[K_OFX_KEY_SHIFT_L],
+                None,
+            )
+        }
+        .expect("snap report must succeed");
+
+        assert_eq!(
+            snap_report.slave_params,
+            vec!["center", "angle_deg", "radius"]
+        );
+        assert_eq!(snap_report.edit_begin_count, 1);
+        assert_eq!(snap_report.edit_end_count, 1);
+        let deg = snap_report.updated_double.expect("angle_deg must update");
+        assert!((deg - 45.0).abs() < 1e-6, "deg={deg}");
+
+        // Pressing 'r' while hovered resets angle_deg back to 0.0 inside a balanced undo edit.
+        // SAFETY: `gizmo_test_suite::ofx_plugin(0)` returns a valid static `OfxPlugin`.
+        let reset_report = unsafe {
+            run_mock_interact_drag_with_keys(
+                gizmo_test_suite::ofx_plugin(0),
+                EffectContext::Filter,
+                [200, 200],
+                [140.0, 100.0],
+                [target_x, target_y],
+                "angle_deg",
+                &[K_OFX_KEY_SHIFT_L],
+                Some(K_OFX_KEY_LOWER_R),
+            )
+        }
+        .expect("reset report must succeed");
+
+        assert_eq!(reset_report.edit_begin_count, 2);
+        assert_eq!(reset_report.edit_end_count, 2);
+        let reset_deg = reset_report.updated_double.expect("angle_deg must exist");
+        assert!((reset_deg - 0.0).abs() < 1e-6, "reset_deg={reset_deg}");
     }
 }

@@ -6,9 +6,10 @@
 use core::f32::consts::TAU;
 
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F, hash_u64,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f64,
+    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
+    IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
+    RenderContext, RenderInputs, Rgba32F, hash_u64, render_rows_parallel, safe_clamp_f32,
+    safe_div_f32, sanitize_f64,
 };
 
 /// OpenFX identifier for the Universum Speed Lines action overlay effect.
@@ -103,6 +104,34 @@ impl EffectPlugin for SpeedLinesEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::new("center", "Focal Center")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([0.18, 0.90, 1.0, 1.0]),
+                OverlayHandle::radius(
+                    "inner_radius",
+                    "Clear Zone",
+                    Some("center"),
+                    [0.5, 0.5],
+                    0.0,
+                    0.5,
+                )
+                .with_color([1.0, 0.78, 0.22, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::Circle {
+                center_handle: Some(0),
+                center_fallback: [0.5, 0.5],
+                radius_param: "inner_radius".to_owned(),
+                radius_scale: 0.5,
+                color: [1.0, 0.78, 0.22, 0.80],
+                dashed: true,
+            }],
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

@@ -43,9 +43,9 @@ mod tests {
     }
 
     #[test]
-    fn catalog_loads_all_160_plugins_and_all_workspace_templates() {
+    fn catalog_loads_all_163_plugins_and_all_workspace_templates() {
         let catalog = StudioCatalog::load_all();
-        assert_eq!(catalog.len(), 160);
+        assert_eq!(catalog.len(), 163);
         for &tpl in WorkspaceTemplate::ALL {
             let stack = catalog.build_template(tpl);
             assert!(
@@ -59,7 +59,7 @@ mod tests {
     #[test]
     fn headless_smoke_renders_stack_scopes_and_drags_poly_matte_handle() {
         let summary = StudioAppState::run_headless_smoke().expect("headless smoke");
-        assert!(summary.contains("160 plugins loaded"));
+        assert!(summary.contains("163 plugins loaded"));
     }
 
     #[test]

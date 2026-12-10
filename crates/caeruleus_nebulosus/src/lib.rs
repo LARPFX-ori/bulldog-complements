@@ -17,6 +17,7 @@ pub mod grid_mosaic;
 pub mod kinetic_transform;
 pub mod lower_third;
 pub mod mirror_reflect;
+pub mod multi_stroke;
 pub mod privacy_mask;
 pub mod quick_fix;
 pub mod route_trace;
@@ -34,6 +35,7 @@ pub use grid_mosaic::{GRID_MOSAIC_ID, GridMosaicEffect};
 pub use kinetic_transform::{KINETIC_TRANSFORM_ID, KineticTransformEffect};
 pub use lower_third::{LOWER_THIRD_ID, LowerThirdEffect};
 pub use mirror_reflect::{MIRROR_REFLECT_ID, MirrorReflectEffect};
+pub use multi_stroke::{MULTI_STROKE_ID, MultiStrokeEffect};
 pub use privacy_mask::{PRIVACY_MASK_ID, PrivacyMaskEffect};
 pub use quick_fix::{QUICK_FIX_ID, QuickFixEffect};
 pub use route_trace::{ROUTE_TRACE_ID, RouteTraceEffect};
@@ -1753,6 +1755,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(SolidCanvasGenerator),
         Box::new(TestBarsGenerator),
         Box::new(TimecodeSlateGenerator),
+        Box::new(MultiStrokeEffect),
     ]
 }
 
@@ -1924,6 +1927,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(TimecodeSlateGenerator)
+    ),
+    (
+        CAERULEUS_MULTI_STROKE,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.multi_stroke",
+        1,
+        0,
+        || Box::new(MultiStrokeEffect)
     ),
 );
 

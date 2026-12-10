@@ -10,6 +10,7 @@
     clippy::unreachable
 )]
 
+pub mod camcorder_vhs;
 pub mod codec_corrupt;
 pub mod elastic_slide;
 pub mod film_burn_cut;
@@ -30,6 +31,7 @@ pub mod pencil_hatch;
 pub mod speed_lines;
 pub mod strobe_cut;
 pub mod tape_decay;
+pub use camcorder_vhs::{CAMCORDER_VHS_ID, CamcorderVhsEffect};
 pub use codec_corrupt::{CODEC_CORRUPT_ID, CodecCorruptEffect};
 pub use elastic_slide::{ELASTIC_SLIDE_ID, ElasticSlideTransition};
 pub use film_burn_cut::{FILM_BURN_CUT_ID, FilmBurnCutTransition};
@@ -2531,6 +2533,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(PencilHatchEffect),
         Box::new(NoiseCanvasGenerator),
         Box::new(MotionGridGenerator),
+        Box::new(CamcorderVhsEffect),
     ]
 }
 
@@ -2744,6 +2747,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(MotionGridGenerator)
+    ),
+    (
+        UNIVERSUM_CAMCORDER_VHS,
+        c"br.com.bulldog.complements.universum.camcorder_vhs",
+        1,
+        0,
+        || Box::new(CamcorderVhsEffect)
     ),
 );
 

@@ -21,6 +21,10 @@ const BLEND_MODES: [&str; 2] = ["Normal Over", "Linear Add"];
 pub struct SpeedLinesEffect;
 
 impl EffectPlugin for SpeedLinesEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: SPEED_LINES_ID.to_owned(),

@@ -34,6 +34,7 @@ pub enum WorkspaceTemplate {
     TravelRoute,
     BroadcastTitle,
     Transition3d,
+    MediaGenerators,
 }
 
 impl WorkspaceTemplate {
@@ -45,6 +46,7 @@ impl WorkspaceTemplate {
         Self::TravelRoute,
         Self::BroadcastTitle,
         Self::Transition3d,
+        Self::MediaGenerators,
     ];
 
     /// Display label shown in the top toolbar.
@@ -57,6 +59,7 @@ impl WorkspaceTemplate {
             Self::TravelRoute => "Travel Route Map",
             Self::BroadcastTitle => "Title & Callout",
             Self::Transition3d => "3D Transition",
+            Self::MediaGenerators => "Media Generators",
         }
     }
 }
@@ -277,6 +280,14 @@ impl StudioCatalog {
                 if let Some(mut n) = self.default_node(transitions_3d::CUBE_SPIN_ID) {
                     n.params
                         .insert("Transition".to_owned(), ParamValue::Double(0.42));
+                    let _ = stack.push_node(n);
+                }
+            }
+            WorkspaceTemplate::MediaGenerators => {
+                if let Some(n) = self.default_node(universum::MOTION_GRID_ID) {
+                    let _ = stack.push_node(n);
+                }
+                if let Some(n) = self.default_node(caeruleus_nebulosus::TEXT_TITLE_ID) {
                     let _ = stack.push_node(n);
                 }
             }

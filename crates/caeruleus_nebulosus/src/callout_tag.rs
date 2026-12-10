@@ -100,6 +100,10 @@ fn eval_callout_text(
 }
 
 impl EffectPlugin for CalloutTagEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: CALLOUT_TAG_ID.to_owned(),

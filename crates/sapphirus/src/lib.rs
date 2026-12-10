@@ -1437,6 +1437,10 @@ impl FlareGhost {
 pub struct ProceduralFlareEffect;
 
 impl EffectPlugin for ProceduralFlareEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: PROCEDURAL_FLARE_ID.to_owned(),
@@ -1859,6 +1863,10 @@ fn push_displaced_polyline(
 pub struct ElectricArcEffect;
 
 impl EffectPlugin for ElectricArcEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: ELECTRIC_ARC_ID.to_owned(),

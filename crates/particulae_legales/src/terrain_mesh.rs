@@ -70,6 +70,10 @@ fn grid_line_coverage(coord: f32, density: f32, width_world: f32) -> f32 {
 }
 
 impl EffectPlugin for TerrainMeshEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: TERRAIN_MESH_ID.to_owned(),

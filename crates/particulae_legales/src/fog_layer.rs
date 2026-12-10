@@ -95,6 +95,10 @@ fn fbm_3d(x: f32, y: f32, z: f32, seed: u64) -> f32 {
 }
 
 impl EffectPlugin for FogLayerEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: FOG_LAYER_ID.to_owned(),

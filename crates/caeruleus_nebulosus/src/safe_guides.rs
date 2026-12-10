@@ -42,6 +42,10 @@ fn on_rect_border(uv: [f32; 2], bounds: [f32; 4], th: [f32; 2]) -> bool {
 }
 
 impl EffectPlugin for SafeGuidesEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: SAFE_GUIDES_ID.to_owned(),

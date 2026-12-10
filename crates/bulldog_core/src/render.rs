@@ -151,6 +151,17 @@ pub fn render_effect_safe(
             )?;
             Some(buf)
         }
+        None if inputs.source_from.is_none()
+            && plugin.supports_generator_context()
+            && plugin.descriptor().context != crate::plugin::EffectContext::Generator =>
+        {
+            // Dual-context `Filter + Generator` plugin invoked with zero input clips:
+            // supply a clean transparent linear canvas `(0, 0, 0, 0)` so it renders cleanly
+            // over alpha without requiring any `Source` clip from the host.
+            let mut buf = pool.acquire(width, height)?;
+            buf.resize_clear(width, height)?;
+            Some(buf)
+        }
         None => None,
     };
     let from_frame = match inputs.source_from {

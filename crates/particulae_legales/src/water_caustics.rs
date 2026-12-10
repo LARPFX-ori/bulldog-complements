@@ -70,6 +70,10 @@ fn layered_caustics(u: f32, v: f32, t: f32, sharpness: f32, seed: u64) -> f32 {
 }
 
 impl EffectPlugin for WaterCausticsEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: WATER_CAUSTICS_ID.to_owned(),

@@ -84,6 +84,10 @@ fn blend_paper_channel(base: f32, tex: f32, mode: usize) -> f32 {
 }
 
 impl EffectPlugin for PaperTextureEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: PAPER_TEXTURE_ID.to_owned(),

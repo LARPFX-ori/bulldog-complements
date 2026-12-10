@@ -100,6 +100,10 @@ fn dist_to_route_seg(px: f32, py: f32, seg: &RouteSeg) -> (f32, f32) {
 }
 
 impl EffectPlugin for RouteTraceEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         let mut params = Vec::with_capacity(17);
         params.push(ParamDescriptor::int(

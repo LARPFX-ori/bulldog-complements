@@ -140,6 +140,10 @@ fn eval_vector_text(
 }
 
 impl EffectPlugin for DataCounterEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: DATA_COUNTER_ID.to_owned(),

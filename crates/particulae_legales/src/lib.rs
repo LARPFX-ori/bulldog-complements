@@ -16,6 +16,7 @@ pub mod dust_motes;
 pub mod fog_layer;
 pub mod particle_matrix;
 pub mod ribbon_wave;
+pub mod starfield_space;
 pub mod terrain_mesh;
 pub mod water_caustics;
 pub use bounce_sparks::{BOUNCE_SPARKS_ID, BounceSparksEffect};
@@ -24,6 +25,7 @@ pub use dust_motes::{DUST_MOTES_ID, DustMotesEffect};
 pub use fog_layer::{FOG_LAYER_ID, FogLayerEffect};
 pub use particle_matrix::{PARTICLE_MATRIX_ID, ParticleMatrixEffect};
 pub use ribbon_wave::{RIBBON_WAVE_ID, RibbonWaveEffect};
+pub use starfield_space::{STARFIELD_SPACE_ID, StarfieldSpaceGenerator};
 pub use terrain_mesh::{TERRAIN_MESH_ID, TerrainMeshEffect};
 pub use water_caustics::{WATER_CAUSTICS_ID, WaterCausticsEffect};
 
@@ -56,6 +58,10 @@ struct Ember {
 pub struct AmbientEmbersEffect;
 
 impl EffectPlugin for AmbientEmbersEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: AMBIENT_EMBERS_ID.to_owned(),
@@ -239,6 +245,10 @@ struct WeatherParticle {
 pub struct WeatherDriftEffect;
 
 impl EffectPlugin for WeatherDriftEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: WEATHER_DRIFT_ID.to_owned(),
@@ -544,6 +554,10 @@ fn ballistic_pos(
 pub struct SparkBurstEffect;
 
 impl EffectPlugin for SparkBurstEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: SPARK_BURST_ID.to_owned(),
@@ -968,6 +982,10 @@ fn curl_offset_2d(x: f32, y: f32, z: f32, seed: u64) -> (f32, f32) {
 pub struct DriftSmokeEffect;
 
 impl EffectPlugin for DriftSmokeEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: DRIFT_SMOKE_ID.to_owned(),
@@ -1194,6 +1212,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(RibbonWaveEffect),
         Box::new(BounceSparksEffect),
         Box::new(TerrainMeshEffect),
+        Box::new(StarfieldSpaceGenerator),
     ]
 }
 
@@ -1281,6 +1300,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(TerrainMeshEffect)
+    ),
+    (
+        PARTICULAE_STARFIELD_SPACE,
+        c"br.com.bulldog.complements.particulae_legales.starfield_space",
+        1,
+        0,
+        || Box::new(StarfieldSpaceGenerator)
     ),
 );
 

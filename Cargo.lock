@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "bulldog_caeruleus_nebulosus_ofx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_ofx",
  "caeruleus_nebulosus",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "bulldog_continuus_ofx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_ofx",
  "continuus",
@@ -168,14 +168,14 @@ dependencies = [
 
 [[package]]
 name = "bulldog_core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rayon",
 ]
 
 [[package]]
 name = "bulldog_dulcia_nitentia_ofx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_ofx",
  "dulcia_nitentia",
@@ -183,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "bulldog_glass_brokers_ofx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_ofx",
  "glass_brokers",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "bulldog_gpu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_core",
  "pollster",
@@ -200,14 +200,14 @@ dependencies = [
 
 [[package]]
 name = "bulldog_ofx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_core",
 ]
 
 [[package]]
 name = "bulldog_packager"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_core",
  "bulldog_ofx",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "bulldog_particulae_legales_ofx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_ofx",
  "particulae_legales",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "bulldog_sapphirus_ofx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_ofx",
  "sapphirus",
@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "bulldog_studio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_core",
  "caeruleus_nebulosus",
@@ -262,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "bulldog_tracker_man_ofx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_ofx",
  "tracker_man",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "bulldog_transitions_3d_ofx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_ofx",
  "transitions_3d",
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "bulldog_universum_ofx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_ofx",
  "universum",
@@ -318,7 +318,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "caeruleus_nebulosus"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "bulldog_core",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "continuus"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_core",
  "bulldog_gpu",
@@ -529,7 +529,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "dulcia_nitentia"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_core",
  "bulldog_ofx",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "glass_brokers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_core",
  "bulldog_ofx",
@@ -1460,7 +1460,7 @@ dependencies = [
 
 [[package]]
 name = "particulae_legales"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_core",
  "bulldog_ofx",
@@ -1725,7 +1725,7 @@ dependencies = [
 
 [[package]]
 name = "sapphirus"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_core",
  "bulldog_ofx",
@@ -2064,7 +2064,7 @@ checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 
 [[package]]
 name = "tracker_man"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_core",
  "bulldog_ofx",
@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "transitions_3d"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_core",
  "bulldog_ofx",
@@ -2113,7 +2113,7 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "universum"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bulldog_core",
  "bulldog_ofx",

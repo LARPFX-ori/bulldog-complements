@@ -54,7 +54,7 @@ jobs:
         run: cargo build --workspace --release
       - name: Package and verify OpenFX bundles
         run: cargo run --release -p bulldog_packager -- package --profile release --out-dir dist
-      - name: Assemble Windows ZIP & tar.xz archives (with PowerShell & CMD installers)
+      - name: Assemble Windows ZIP & tar.xz archives (with Studio and PowerShell/CMD installers)
         shell: pwsh
         run: |
           $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "${{ inputs.tag_label }}" }
@@ -62,6 +62,9 @@ jobs:
           $stage = "release-stage/$base"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item -Path "dist/Bulldog*.ofx.bundle" -Destination $stage -Recurse -Force
+          if (Test-Path "target/release/bulldog_studio.exe") {
+            Copy-Item -Path "target/release/bulldog_studio.exe" -Destination $stage -Force
+          }
           Copy-Item -Path "scripts/install-windows.ps1","scripts/install-windows.cmd","LICENSE-MIT","LICENSE-APACHE","ATTRIBUTION.md","CATALOG.md","README.md" -Destination $stage -Force
           New-Item -ItemType Directory -Force -Path "release-artifacts" | Out-Null
           $zipPath = "release-artifacts/$base.zip"
@@ -80,6 +83,14 @@ jobs:
           TAR_PATH="release-artifacts/${BASE}.tar.xz"
           tar -C release-stage -cJf "${TAR_PATH}" "${BASE}"
           (cd release-artifacts && sha256sum "${BASE}.tar.xz" > "${BASE}.tar.xz.sha256")
+      - name: Build Windows NSIS installer (.exe)
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "${{ inputs.tag_label }}" }
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
+          python scripts/package-release.py windows-nsis --tag "$tag" --dist-dir dist --studio-bin target/release/bulldog_studio.exe --out-dir release-artifacts
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows-x86_64
@@ -99,7 +110,7 @@ jobs:
         run: cargo build --workspace --release
       - name: Package and verify OpenFX bundles
         run: cargo run --release -p bulldog_packager -- package --profile release --out-dir dist
-      - name: Assemble Linux tar.xz & zip archives (with shell installer)
+      - name: Assemble Linux tar.xz & zip archives (with Studio and shell installer)
         shell: bash
         run: |
           set -euo pipefail
@@ -111,6 +122,10 @@ jobs:
           STAGE="release-stage/${BASE}"
           mkdir -p "${STAGE}" release-artifacts
           cp -R dist/Bulldog*.ofx.bundle "${STAGE}/"
+          if [ -f target/release/bulldog_studio ]; then
+            cp target/release/bulldog_studio "${STAGE}/bulldog_studio"
+            chmod +x "${STAGE}/bulldog_studio"
+          fi
           cp scripts/install-linux.sh LICENSE-MIT LICENSE-APACHE ATTRIBUTION.md CATALOG.md README.md "${STAGE}/"
           chmod +x "${STAGE}/install-linux.sh"
 
@@ -122,6 +137,17 @@ jobs:
 
           (cd release-artifacts && sha256sum "${BASE}.tar.xz" > "${BASE}.tar.xz.sha256")
           (cd release-artifacts && sha256sum "${BASE}.zip" > "${BASE}.zip.sha256")
+      - name: Build Linux native packages (.deb and .rpm)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            TAG="${{ inputs.tag_label }}"
+          fi
+          sudo apt-get update && sudo apt-get install -y rpm
+          python3 scripts/package-release.py linux-deb --tag "${TAG}" --dist-dir dist --studio-bin target/release/bulldog_studio --out-dir release-artifacts --arch amd64
+          python3 scripts/package-release.py linux-rpm --tag "${TAG}" --dist-dir dist --studio-bin target/release/bulldog_studio --out-dir release-artifacts --arch x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux-x86_64
@@ -185,6 +211,15 @@ jobs:
 
           (cd release-artifacts && shasum -a 256 "${BASE}.tar.xz" > "${BASE}.tar.xz.sha256")
           (cd release-artifacts && shasum -a 256 "${BASE}.zip" > "${BASE}.zip.sha256")
+      - name: Build macOS disk image (.dmg)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            TAG="${{ inputs.tag_label }}"
+          fi
+          python3 scripts/package-release.py macos-dmg --tag "${TAG}" --dist-dir dist --out-dir release-artifacts
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos-universal
@@ -206,19 +241,31 @@ jobs:
         with:
           path: downloaded-artifacts
           merge-multiple: true
-      - name: Combine SHA-256 checksums
+      - name: Generate unified SHA-256 checksums and Winget/Homebrew manifests
         run: |
           set -euo pipefail
-          cd downloaded-artifacts
-          cat *.sha256 | sort > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          python3 scripts/package-release.py manifests \
+            --tag "${GITHUB_REF_NAME}" \
+            --artifacts-dir downloaded-artifacts \
+            --repo "${GITHUB_REPOSITORY}"
+          cat downloaded-artifacts/SHA256SUMS.txt
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          FILES=(downloaded-artifacts/*.zip downloaded-artifacts/*.tar.xz downloaded-artifacts/SHA256SUMS.txt)
+          shopt -s nullglob globstar
+          FILES=(
+            downloaded-artifacts/*.exe
+            downloaded-artifacts/*.deb
+            downloaded-artifacts/*.rpm
+            downloaded-artifacts/*.dmg
+            downloaded-artifacts/*.zip
+            downloaded-artifacts/*.tar.xz
+            downloaded-artifacts/SHA256SUMS.txt
+            downloaded-artifacts/manifests/homebrew/*.rb
+            downloaded-artifacts/manifests/winget/**/*.yaml
+          )
           gh release create "${GITHUB_REF_NAME}" \
             "${FILES[@]}" \
             --title "Bulldog Complements ${GITHUB_REF_NAME}" \

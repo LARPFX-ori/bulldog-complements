@@ -34,8 +34,10 @@ pub use determinism::{DeterministicRng, frame_time_to_key, hash_2d, hash_2d_sign
 pub use error::{CoreError, CoreResult};
 pub use image::{BufferPool, HostImageMut, HostImageRef, LinearFrame, PixelFormat};
 pub use interact::{
-    HandleShape, OverlayDrawCmd, OverlayHandle, OverlayMotionResult, OverlaySegment,
-    OverlaySession, OverlaySpec, canonical_to_norm, norm_to_canonical, pixel_radius_to_uv,
+    HandleBinding, HandleShape, OverlayDrawCmd, OverlayGuide, OverlayHandle, OverlayModifiers,
+    OverlayMotionResult, OverlayParamUpdate, OverlaySegment, OverlaySession, OverlaySpec,
+    canonical_to_norm, default_reset_updates_for_handle, format_handle_readout, guide_ring_points,
+    norm_to_canonical, pixel_radius_to_uv, resolve_double_param, resolve_handle_position,
     resolve_point_param, subdivide_dashed_segment, unit_ring_points,
 };
 pub use math::{

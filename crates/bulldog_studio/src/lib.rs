@@ -127,4 +127,57 @@ mod tests {
             assert_eq!(app.cached_rgba.len(), 480 * 270 * 4);
         }
     }
+
+    #[test]
+    fn viewport_zoom_pan_guides_and_handle_reset_behave_cleanly() {
+        use crate::state::{PreviewGuideMode, ViewportViewState};
+
+        let mut vp = ViewportViewState::new();
+        assert!(vp.fit_mode);
+        let avail = [800.0, 450.0];
+        let tex = [640.0, 360.0];
+        assert!((vp.effective_scale(avail, tex) - 1.25).abs() < 1e-4);
+
+        // Zoom in around an off-center cursor point exits fit_mode and preserves bounds.
+        vp.zoom_around_cursor(2.0, [100.0, -50.0], avail, tex);
+        assert!(!vp.fit_mode);
+        assert!((vp.zoom - 2.5).abs() < 1e-4);
+        vp.pan_by(40.0, -25.0, avail, tex);
+        assert!(vp.pan[0].is_finite() && vp.pan[1].is_finite());
+
+        // Hostile NaN zoom/pan inputs never corrupt state.
+        let prev = vp;
+        vp.zoom_around_cursor(f32::NAN, [f32::INFINITY, 0.0], avail, tex);
+        vp.pan_by(f32::NAN, f32::NEG_INFINITY, avail, tex);
+        assert_eq!(vp, prev);
+
+        vp.reset_fit();
+        assert!(vp.fit_mode);
+        assert_eq!(vp.pan, [0.0, 0.0]);
+
+        // Guide mode cycles through all 4 modes back to None.
+        let mut g = PreviewGuideMode::None;
+        g = g.cycle();
+        assert_eq!(g, PreviewGuideMode::RuleOfThirds);
+        g = g.cycle();
+        assert_eq!(g, PreviewGuideMode::SafeAreas);
+        g = g.cycle();
+        assert_eq!(g, PreviewGuideMode::CrosshairGrid);
+        g = g.cycle();
+        assert_eq!(g, PreviewGuideMode::None);
+
+        // Handle drag + reset on PolyMatte restores default v1 = [0.2, 0.2].
+        let mut app = StudioAppState::new_default();
+        app.apply_workspace_template(WorkspaceTemplate::RotoMatte);
+        assert!(app.pointer_down([0.20, 0.20], [0.05, 0.05]));
+        assert!(app.pointer_motion([0.45, 0.35], [0.05, 0.05]));
+        assert!(app.pointer_up());
+        assert!(app.reset_handle_at([0.45, 0.35], [0.05, 0.05]));
+        let node = app.selected_node_ref().expect("selected node");
+        let v1 = node
+            .params
+            .get_point2d("v1", [0.2, 0.2], [0.0, 0.0], [1.0, 1.0]);
+        assert!((f64::from(v1[0]) - 0.2).abs() < 1e-5);
+        assert!((f64::from(v1[1]) - 0.2).abs() < 1e-5);
+    }
 }

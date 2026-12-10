@@ -138,16 +138,19 @@ impl EffectPlugin for WireEraseEffect {
     }
 
     fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
-        Some(OverlaySpec::segment(
-            OverlayHandle::new("start", "Point A")
-                .with_color([1.0, 0.25, 0.78, 1.0])
-                .with_shape(HandleShape::Crosshair),
-            OverlayHandle::new("end", "Point B")
-                .with_color([1.0, 0.25, 0.78, 1.0])
-                .with_shape(HandleShape::Crosshair),
-            [1.0, 0.25, 0.78, 0.95],
-            false,
-        ))
+        Some(
+            OverlaySpec::segment(
+                OverlayHandle::new("start", "Point A")
+                    .with_color([1.0, 0.25, 0.78, 1.0])
+                    .with_shape(HandleShape::Crosshair),
+                OverlayHandle::new("end", "Point B")
+                    .with_color([1.0, 0.25, 0.78, 1.0])
+                    .with_shape(HandleShape::Crosshair),
+                [1.0, 0.25, 0.78, 0.95],
+                false,
+            )
+            .with_group_move("Move Wire"),
+        )
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

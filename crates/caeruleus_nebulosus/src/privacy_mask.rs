@@ -5,9 +5,10 @@
 
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
+    IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
+    RenderContext, RenderInputs, Rgba32F, normalized_radius_to_pixels, render_rows_parallel,
+    safe_clamp_f32, safe_div_f32,
 };
 
 /// OpenFX identifier for the Caeruleus Nebulosus Privacy Mask utility.
@@ -94,6 +95,28 @@ impl EffectPlugin for PrivacyMaskEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, params: &ParamSet) -> Option<OverlaySpec> {
+        let is_ellipse = params.get_choice("shape", 0, MASK_SHAPES.len()) == 0;
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::new("center", "Mask Center")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([0.18, 0.90, 1.0, 1.0]),
+                OverlayHandle::box_corner("size", "Region Size", "center", true, [1.0, 1.0])
+                    .with_color([1.0, 0.78, 0.22, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::Box {
+                center_handle: 0,
+                size_param: "size".to_owned(),
+                size_scale: [1.0, 1.0],
+                ellipse: is_ellipse,
+                color: [1.0, 0.78, 0.22, 0.85],
+                dashed: false,
+            }],
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

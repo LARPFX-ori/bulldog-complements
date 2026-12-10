@@ -7,8 +7,8 @@ use core::f32::consts::PI;
 
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    LinearFrame, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet, RenderContext,
+    RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32, safe_div_f32,
 };
 
 /// OpenFX identifier for the Caeruleus Nebulosus Kinetic Transform motion utility.
@@ -147,6 +147,28 @@ impl EffectPlugin for KineticTransformEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::offset2d("start_offset", "Start Offset", None, [0.5, 0.5], 1.0)
+                    .with_color([0.25, 0.95, 0.65, 1.0]),
+                OverlayHandle::angle(
+                    "start_rotation",
+                    "Start Rotation",
+                    None,
+                    [0.5, 0.5],
+                    0.18,
+                    0.0,
+                )
+                .with_color([0.45, 0.92, 1.0, 1.0]),
+                OverlayHandle::radius("start_scale", "Start Scale", None, [0.5, 0.5], 90.0, 0.25)
+                    .with_color([1.0, 0.78, 0.22, 1.0]),
+            ],
+            Vec::new(),
+            Vec::new(),
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

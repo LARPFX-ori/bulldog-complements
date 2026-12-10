@@ -218,7 +218,7 @@ impl EffectPlugin for RouteTraceEffect {
                     .with_shape(HandleShape::Circle)
             })
             .collect();
-        Some(OverlaySpec::polyline(handles, col, true))
+        Some(OverlaySpec::polyline(handles, col, true).with_group_move("Move Route"))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

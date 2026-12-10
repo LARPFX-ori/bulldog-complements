@@ -7,8 +7,9 @@ use core::f32::consts::TAU;
 
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, DeterministicRng, EffectContext, EffectDescriptor,
-    EffectPlugin, IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RenderContext,
-    RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f64,
+    EffectPlugin, HandleShape, IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySpec,
+    ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F, render_rows_parallel,
+    safe_clamp_f32, safe_div_f32, sanitize_f64,
 };
 
 /// OpenFX identifier for the Particulae Legales Bounce Sparks ballistic emitter.
@@ -183,6 +184,24 @@ impl EffectPlugin for BounceSparksEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::new("emitter", "Spark Emitter")
+                    .with_shape(HandleShape::Circle)
+                    .with_color([1.0, 0.82, 0.20, 1.0]),
+                OverlayHandle::horizontal_line("floor_y", "Floor Height", 0.5)
+                    .with_color([1.0, 0.45, 0.18, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::HorizontalRule {
+                y_param: "floor_y".to_owned(),
+                color: [1.0, 0.48, 0.18, 0.85],
+                dashed: true,
+            }],
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

@@ -44,9 +44,10 @@ use core::f32::consts::{PI, TAU};
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
     BufferPool, ColorSpace, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin,
-    IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs,
-    Rgba32F, frame_time_to_key, hash_2d, normalized_radius_to_pixels, render_rows_parallel,
-    safe_clamp_f32, safe_div_f32, sanitize_f32,
+    HandleShape, IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySpec,
+    ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs, Rgba32F, frame_time_to_key,
+    hash_2d, normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    sanitize_f32,
 };
 
 /// OpenFX identifier for the Continuus Soft Blur effect.
@@ -714,6 +715,73 @@ impl EffectPlugin for KineticBlurEffect {
                     &KINETIC_EDGE_MODES,
                 ),
             ],
+        }
+    }
+
+    fn overlay_spec(&self, params: &ParamSet) -> Option<OverlaySpec> {
+        let mode = params.get_choice("mode", 0, KINETIC_MODES.len());
+        if mode == 0 {
+            Some(OverlaySpec::new(
+                vec![
+                    OverlayHandle::new("center", "Origin")
+                        .with_shape(HandleShape::Crosshair)
+                        .with_color([0.18, 0.90, 1.0, 1.0]),
+                    OverlayHandle::angle(
+                        "angle_deg",
+                        "Streak Angle",
+                        Some("center"),
+                        [0.5, 0.5],
+                        0.20,
+                        0.0,
+                    )
+                    .with_color([0.45, 0.92, 1.0, 1.0]),
+                    OverlayHandle::radius(
+                        "amount",
+                        "Blur Span",
+                        Some("center"),
+                        [0.5, 0.5],
+                        90.0,
+                        1.0,
+                    )
+                    .with_color([1.0, 0.78, 0.22, 1.0]),
+                ],
+                Vec::new(),
+                vec![OverlayGuide::SpanLine {
+                    anchor_handle: Some(0),
+                    anchor_fallback: [0.5, 0.5],
+                    angle_param: Some("angle_deg".to_owned()),
+                    angle_offset_deg: 0.0,
+                    half_length: 0.32,
+                    color: [0.45, 0.92, 1.0, 0.75],
+                    dashed: true,
+                }],
+            ))
+        } else {
+            Some(OverlaySpec::new(
+                vec![
+                    OverlayHandle::new("center", "Blur Center")
+                        .with_shape(HandleShape::Crosshair)
+                        .with_color([0.18, 0.90, 1.0, 1.0]),
+                    OverlayHandle::radius(
+                        "amount",
+                        "Blur Amount",
+                        Some("center"),
+                        [0.5, 0.5],
+                        0.0,
+                        1.0,
+                    )
+                    .with_color([1.0, 0.78, 0.22, 1.0]),
+                ],
+                Vec::new(),
+                vec![OverlayGuide::Circle {
+                    center_handle: Some(0),
+                    center_fallback: [0.5, 0.5],
+                    radius_param: "amount".to_owned(),
+                    radius_scale: 1.0,
+                    color: [1.0, 0.78, 0.22, 0.75],
+                    dashed: true,
+                }],
+            ))
         }
     }
 

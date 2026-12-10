@@ -179,16 +179,19 @@ impl EffectPlugin for CalloutTagEffect {
     }
 
     fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
-        Some(OverlaySpec::segment(
-            OverlayHandle::new("anchor", "Target Anchor")
-                .with_color([0.15, 0.90, 1.0, 1.0])
-                .with_shape(HandleShape::Crosshair),
-            OverlayHandle::new("elbow", "Label Elbow")
-                .with_color([0.95, 0.95, 1.0, 1.0])
-                .with_shape(HandleShape::Square),
-            [0.15, 0.90, 1.0, 0.9],
-            false,
-        ))
+        Some(
+            OverlaySpec::segment(
+                OverlayHandle::new("anchor", "Target Anchor")
+                    .with_color([0.15, 0.90, 1.0, 1.0])
+                    .with_shape(HandleShape::Crosshair),
+                OverlayHandle::new("elbow", "Label Elbow")
+                    .with_color([0.95, 0.95, 1.0, 1.0])
+                    .with_shape(HandleShape::Square),
+                [0.15, 0.90, 1.0, 0.9],
+                false,
+            )
+            .with_group_move("Move Callout"),
+        )
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

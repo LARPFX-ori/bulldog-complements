@@ -4,8 +4,8 @@
 
 use bulldog_core::{
     BufferPool, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, LinearFrame,
-    ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F, render_rows_parallel,
-    safe_clamp_f32, safe_div_f32, sanitize_f64,
+    OverlayGuide, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet, RenderContext,
+    RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f64,
 };
 
 /// OpenFX identifier for the Universum Motion Grid media generator.
@@ -101,6 +101,21 @@ impl EffectPlugin for MotionGridGenerator {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::horizontal_line("horizon_y", "Horizon Height", 0.5)
+                    .with_color([0.95, 0.28, 0.62, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::HorizontalRule {
+                y_param: "horizon_y".to_owned(),
+                color: [0.95, 0.28, 0.62, 0.85],
+                dashed: true,
+            }],
+        ))
     }
 
     fn render(

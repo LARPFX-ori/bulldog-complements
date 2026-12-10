@@ -30,9 +30,10 @@ pub use surface_3d::{SURFACE_3D_ID, Surface3dEffect};
 pub use voronoi::{VORONOI_FRACTURE_ID, VoronoiFractureTransition};
 
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F, hash_2d,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f32, sanitize_f64,
+    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
+    IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
+    RenderContext, RenderInputs, Rgba32F, hash_2d, render_rows_parallel, safe_clamp_f32,
+    safe_div_f32, sanitize_f32, sanitize_f64,
 };
 
 /// OpenFX identifier for the Glass Brokers Facet Wipe 3D transition.
@@ -434,6 +435,35 @@ impl EffectPlugin for SectorMirrorEffect {
         }
     }
 
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::new("center", "Symmetry Center")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([0.18, 0.90, 1.0, 1.0]),
+                OverlayHandle::angle(
+                    "rotation",
+                    "Axis Angle",
+                    Some("center"),
+                    [0.5, 0.5],
+                    0.20,
+                    0.0,
+                )
+                .with_color([1.0, 0.80, 0.25, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::SpanLine {
+                anchor_handle: Some(0),
+                anchor_fallback: [0.5, 0.5],
+                angle_param: Some("rotation".to_owned()),
+                angle_offset_deg: 0.0,
+                half_length: 0.35,
+                color: [1.0, 0.80, 0.25, 0.65],
+                dashed: true,
+            }],
+        ))
+    }
+
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
         (params.get_double("mix", 1.0, 0.0, 1.0) <= 1e-6).then_some(IdentityClip::Source)
     }
@@ -578,6 +608,35 @@ impl EffectPlugin for FluidRefractEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::new("center", "Wave Origin")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([0.18, 0.90, 1.0, 1.0]),
+                OverlayHandle::angle(
+                    "angle_deg",
+                    "Wave Angle",
+                    Some("center"),
+                    [0.5, 0.5],
+                    0.18,
+                    0.0,
+                )
+                .with_color([0.45, 0.92, 1.0, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::SpanLine {
+                anchor_handle: Some(0),
+                anchor_fallback: [0.5, 0.5],
+                angle_param: Some("angle_deg".to_owned()),
+                angle_offset_deg: 0.0,
+                half_length: 0.32,
+                color: [0.45, 0.92, 1.0, 0.65],
+                dashed: true,
+            }],
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

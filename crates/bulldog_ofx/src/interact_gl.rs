@@ -9,8 +9,8 @@
 use core::ffi::{c_double, c_float, c_uint, c_void};
 
 use bulldog_core::{
-    HandleShape, OverlayDrawCmd, RectD, norm_to_canonical, subdivide_dashed_segment,
-    unit_ring_points,
+    HandleShape, OverlayDrawCmd, RectD, guide_ring_points, norm_to_canonical,
+    subdivide_dashed_segment, unit_ring_points,
 };
 
 const GL_LINES: c_uint = 0x0001;
@@ -128,6 +128,7 @@ pub(crate) fn draw_overlay_commands(cmds: &[OverlayDrawCmd], rod: RectD, pixel_s
     let sx = pixel_scale[0].abs().max(0.25);
     let sy = pixel_scale[1].abs().max(0.25);
     let ring = unit_ring_points();
+    let guide_ring = guide_ring_points();
 
     // SAFETY: OpenFX 1.4 guarantees a valid bound OpenGL context during `OfxInteractActionDraw`.
     unsafe {
@@ -148,6 +149,21 @@ pub(crate) fn draw_overlay_commands(cmds: &[OverlayDrawCmd], rod: RectD, pixel_s
                     (gl.gl_line_width)(width_px.clamp(1.0, 4.0));
                     (gl.gl_color4f)(color[0], color[1], color[2], color[3]);
                     draw_line_impl(&gl, a, b, dashed, rod);
+                }
+                OverlayDrawCmd::Circle {
+                    center,
+                    radius,
+                    color,
+                    dashed,
+                    width_px,
+                } => {
+                    (gl.gl_line_width)((width_px + 2.0).clamp(1.0, 6.0));
+                    (gl.gl_color4f)(0.0, 0.0, 0.0, color[3] * 0.65);
+                    draw_circle_impl(&gl, center, radius, dashed, rod, &guide_ring);
+
+                    (gl.gl_line_width)(width_px.clamp(1.0, 4.0));
+                    (gl.gl_color4f)(color[0], color[1], color[2], color[3]);
+                    draw_circle_impl(&gl, center, radius, dashed, rod, &guide_ring);
                 }
                 OverlayDrawCmd::Handle {
                     pos,
@@ -210,6 +226,50 @@ unsafe fn draw_line_impl(gl: &GlFns, a: [f32; 2], b: [f32; 2], dashed: bool, rod
     }
 }
 
+unsafe fn draw_circle_impl(
+    gl: &GlFns,
+    center: [f32; 2],
+    radius: [f32; 2],
+    dashed: bool,
+    rod: RectD,
+    ring: &[[f32; 2]; 36],
+) {
+    // SAFETY: Caller guarantees active GL context inside `OfxInteractActionDraw`.
+    unsafe {
+        if dashed {
+            (gl.gl_begin)(GL_LINES);
+            for i in (0..ring.len()).step_by(2) {
+                if let (Some(p0), Some(p1)) = (ring.get(i), ring.get((i + 1) % ring.len())) {
+                    let c0 = norm_to_canonical(
+                        f64::from(center[0] + p0[0] * radius[0]),
+                        f64::from(center[1] + p0[1] * radius[1]),
+                        rod,
+                    );
+                    let c1 = norm_to_canonical(
+                        f64::from(center[0] + p1[0] * radius[0]),
+                        f64::from(center[1] + p1[1] * radius[1]),
+                        rod,
+                    );
+                    (gl.gl_vertex2d)(c0[0], c0[1]);
+                    (gl.gl_vertex2d)(c1[0], c1[1]);
+                }
+            }
+            (gl.gl_end)();
+        } else {
+            (gl.gl_begin)(GL_LINE_LOOP);
+            for pt in ring {
+                let c = norm_to_canonical(
+                    f64::from(center[0] + pt[0] * radius[0]),
+                    f64::from(center[1] + pt[1] * radius[1]),
+                    rod,
+                );
+                (gl.gl_vertex2d)(c[0], c[1]);
+            }
+            (gl.gl_end)();
+        }
+    }
+}
+
 unsafe fn draw_handle_shape(
     gl: &GlFns,
     c: [f64; 2],
@@ -250,6 +310,40 @@ unsafe fn draw_handle_shape(
                 (gl.gl_vertex2d)(c[0] + rx * 1.25, c[1]);
                 (gl.gl_vertex2d)(c[0], c[1] - ry * 1.25);
                 (gl.gl_vertex2d)(c[0], c[1] + ry * 1.25);
+                (gl.gl_end)();
+            }
+            HandleShape::Rotate => {
+                (gl.gl_begin)(GL_LINE_LOOP);
+                for pt in ring {
+                    (gl.gl_vertex2d)(
+                        c[0] + f64::from(pt[0]) * rx * 0.9,
+                        c[1] + f64::from(pt[1]) * ry * 0.9,
+                    );
+                }
+                (gl.gl_end)();
+                (gl.gl_begin)(GL_LINES);
+                (gl.gl_vertex2d)(c[0] - rx * 1.35, c[1]);
+                (gl.gl_vertex2d)(c[0] - rx * 0.9, c[1]);
+                (gl.gl_vertex2d)(c[0] + rx * 0.9, c[1]);
+                (gl.gl_vertex2d)(c[0] + rx * 1.35, c[1]);
+                (gl.gl_vertex2d)(c[0], c[1] - ry * 1.35);
+                (gl.gl_vertex2d)(c[0], c[1] - ry * 0.9);
+                (gl.gl_vertex2d)(c[0], c[1] + ry * 0.9);
+                (gl.gl_vertex2d)(c[0], c[1] + ry * 1.35);
+                (gl.gl_end)();
+            }
+            HandleShape::Move => {
+                (gl.gl_begin)(GL_LINE_LOOP);
+                (gl.gl_vertex2d)(c[0], c[1] + ry * 0.65);
+                (gl.gl_vertex2d)(c[0] + rx * 0.65, c[1]);
+                (gl.gl_vertex2d)(c[0], c[1] - ry * 0.65);
+                (gl.gl_vertex2d)(c[0] - rx * 0.65, c[1]);
+                (gl.gl_end)();
+                (gl.gl_begin)(GL_LINES);
+                (gl.gl_vertex2d)(c[0] - rx * 1.35, c[1]);
+                (gl.gl_vertex2d)(c[0] + rx * 1.35, c[1]);
+                (gl.gl_vertex2d)(c[0], c[1] - ry * 1.35);
+                (gl.gl_vertex2d)(c[0], c[1] + ry * 1.35);
                 (gl.gl_end)();
             }
         }

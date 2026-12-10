@@ -536,40 +536,194 @@ fn flagship_spatial_plugins_support_ofx_overlay_interact_drag() {
     assert!((updated[0] - 0.35).abs() < 1e-6);
     assert!((updated[1] - 0.45).abs() < 1e-6);
 
-    // Every plugin across all 9 suites with an overlay_spec must reference valid Point2D params.
+    // Every plugin across all 9 suites with an overlay_spec must reference valid typed params
+    // across every HandleBinding and OverlayGuide, and emit draw commands without panicking.
     let mut overlay_plugin_count = 0usize;
+    let mut rich_gizmo_plugin_count = 0usize;
     for plugin in all_plugins() {
         let desc = plugin.descriptor();
         let defaults = ParamSet::defaults_from(&desc.params);
         if let Some(spec) = plugin.overlay_spec(&defaults) {
             overlay_plugin_count += 1;
             assert!(!spec.handles.is_empty());
-            for handle in &spec.handles {
+            if !spec.guides.is_empty()
+                || !spec.segments.is_empty()
+                || spec
+                    .handles
+                    .iter()
+                    .any(|h| !matches!(h.binding, bulldog_core::HandleBinding::Point2D))
+            {
+                rich_gizmo_plugin_count += 1;
+            }
+            let require_kind = |name: &str, expect_point2d: bool| {
                 let param = desc
                     .params
                     .iter()
-                    .find(|p| p.name == handle.param_name)
+                    .find(|p| p.name == name)
                     .unwrap_or_else(|| {
                         panic!(
-                            "plugin {} overlay handle references unknown param {}",
-                            desc.identifier, handle.param_name
+                            "plugin {} overlay references unknown param {}",
+                            desc.identifier, name
                         )
                     });
+                if expect_point2d {
+                    assert!(
+                        matches!(param.kind, bulldog_core::ParamKind::Point2D { .. }),
+                        "plugin {} overlay param {} must be Point2D",
+                        desc.identifier,
+                        name
+                    );
+                } else {
+                    assert!(
+                        matches!(param.kind, bulldog_core::ParamKind::Double { .. }),
+                        "plugin {} overlay param {} must be Double",
+                        desc.identifier,
+                        name
+                    );
+                }
+            };
+            for handle in &spec.handles {
+                match &handle.binding {
+                    bulldog_core::HandleBinding::Point2D => {
+                        require_kind(&handle.param_name, true);
+                    }
+                    bulldog_core::HandleBinding::Offset2D { anchor_param, .. } => {
+                        require_kind(&handle.param_name, true);
+                        if let Some(a) = anchor_param {
+                            require_kind(a, true);
+                        }
+                    }
+                    bulldog_core::HandleBinding::BoxCorner { center_param, .. } => {
+                        require_kind(&handle.param_name, true);
+                        require_kind(center_param, true);
+                    }
+                    bulldog_core::HandleBinding::BoxCornerXY {
+                        center_param,
+                        height_param,
+                        rotation_param,
+                        ..
+                    } => {
+                        require_kind(&handle.param_name, false);
+                        require_kind(height_param, false);
+                        require_kind(center_param, true);
+                        if let Some(r) = rotation_param {
+                            require_kind(r, false);
+                        }
+                    }
+                    bulldog_core::HandleBinding::Radius { anchor_param, .. }
+                    | bulldog_core::HandleBinding::Angle { anchor_param, .. } => {
+                        require_kind(&handle.param_name, false);
+                        if let Some(a) = anchor_param {
+                            require_kind(a, true);
+                        }
+                    }
+                    bulldog_core::HandleBinding::HorizontalLine { .. }
+                    | bulldog_core::HandleBinding::VerticalLine { .. } => {
+                        require_kind(&handle.param_name, false);
+                    }
+                    bulldog_core::HandleBinding::GroupMove { param_names } => {
+                        assert!(
+                            param_names.len() >= 2,
+                            "plugin {} GroupMove handle must bind >= 2 points",
+                            desc.identifier
+                        );
+                        for name in param_names {
+                            require_kind(name, true);
+                        }
+                    }
+                }
                 assert!(
-                    matches!(param.kind, bulldog_core::ParamKind::Point2D { .. }),
-                    "plugin {} overlay handle {} must bind to Point2D",
+                    bulldog_core::resolve_handle_position(handle, &defaults, &desc.params)
+                        .is_some(),
+                    "plugin {} handle {} failed to resolve default position",
                     desc.identifier,
-                    handle.param_name
+                    handle.label
                 );
             }
             for seg in &spec.segments {
                 assert!(seg.from_handle < spec.handles.len());
                 assert!(seg.to_handle < spec.handles.len());
             }
+            for guide in &spec.guides {
+                match guide {
+                    bulldog_core::OverlayGuide::Circle {
+                        center_handle,
+                        radius_param,
+                        ..
+                    } => {
+                        if let Some(idx) = center_handle {
+                            assert!(*idx < spec.handles.len());
+                        }
+                        require_kind(radius_param, false);
+                    }
+                    bulldog_core::OverlayGuide::RadialRingBetween {
+                        center_handle,
+                        edge_handle,
+                        ..
+                    } => {
+                        assert!(*center_handle < spec.handles.len());
+                        assert!(*edge_handle < spec.handles.len());
+                    }
+                    bulldog_core::OverlayGuide::Box {
+                        center_handle,
+                        size_param,
+                        ..
+                    } => {
+                        assert!(*center_handle < spec.handles.len());
+                        require_kind(size_param, true);
+                    }
+                    bulldog_core::OverlayGuide::BoxXY {
+                        center_handle,
+                        width_param,
+                        height_param,
+                        rotation_param,
+                        ..
+                    } => {
+                        assert!(*center_handle < spec.handles.len());
+                        require_kind(width_param, false);
+                        require_kind(height_param, false);
+                        if let Some(r) = rotation_param {
+                            require_kind(r, false);
+                        }
+                    }
+                    bulldog_core::OverlayGuide::SpanLine {
+                        anchor_handle,
+                        angle_param,
+                        ..
+                    } => {
+                        if let Some(idx) = anchor_handle {
+                            assert!(*idx < spec.handles.len());
+                        }
+                        if let Some(a) = angle_param {
+                            require_kind(a, false);
+                        }
+                    }
+                    bulldog_core::OverlayGuide::HorizontalRule { y_param, .. } => {
+                        require_kind(y_param, false);
+                    }
+                    bulldog_core::OverlayGuide::VerticalRule {
+                        x_param,
+                        angle_param,
+                        ..
+                    } => {
+                        require_kind(x_param, false);
+                        if let Some(a) = angle_param {
+                            require_kind(a, false);
+                        }
+                    }
+                }
+            }
+            let session = bulldog_core::OverlaySession::new();
+            let cmds = session.build_draw_commands(&spec, &defaults, &desc.params);
+            assert!(!cmds.is_empty());
         }
     }
     assert!(
         overlay_plugin_count >= 25,
         "expected wide viewport handle coverage across suites, got {overlay_plugin_count}"
+    );
+    assert!(
+        rich_gizmo_plugin_count >= 25,
+        "expected rich interactive gizmo coverage across all 9 suites, got {rich_gizmo_plugin_count}"
     );
 }

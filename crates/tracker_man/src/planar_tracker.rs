@@ -409,23 +409,26 @@ impl EffectPlugin for PlanarTrackerEffect {
 
     fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
         let col = [0.20, 0.95, 0.55, 1.0];
-        Some(OverlaySpec::polygon(
-            vec![
-                OverlayHandle::new("ref_bl", "Bottom Left")
-                    .with_color(col)
-                    .with_shape(HandleShape::Square),
-                OverlayHandle::new("ref_br", "Bottom Right")
-                    .with_color(col)
-                    .with_shape(HandleShape::Square),
-                OverlayHandle::new("ref_tr", "Top Right")
-                    .with_color(col)
-                    .with_shape(HandleShape::Square),
-                OverlayHandle::new("ref_tl", "Top Left")
-                    .with_color(col)
-                    .with_shape(HandleShape::Square),
-            ],
-            col,
-        ))
+        Some(
+            OverlaySpec::polygon(
+                vec![
+                    OverlayHandle::new("ref_bl", "Bottom Left")
+                        .with_color(col)
+                        .with_shape(HandleShape::Square),
+                    OverlayHandle::new("ref_br", "Bottom Right")
+                        .with_color(col)
+                        .with_shape(HandleShape::Square),
+                    OverlayHandle::new("ref_tr", "Top Right")
+                        .with_color(col)
+                        .with_shape(HandleShape::Square),
+                    OverlayHandle::new("ref_tl", "Top Left")
+                        .with_color(col)
+                        .with_shape(HandleShape::Square),
+                ],
+                col,
+            )
+            .with_group_move("Move Track Quad"),
+        )
     }
 
     fn aux_clips(&self) -> Vec<AuxClipDescriptor> {

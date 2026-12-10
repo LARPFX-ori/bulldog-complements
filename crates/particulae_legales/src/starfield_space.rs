@@ -152,15 +152,15 @@ impl EffectPlugin for StarfieldSpaceGenerator {
     }
 
     fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
-        Some(OverlaySpec {
-            handles: vec![
+        Some(OverlaySpec::new(
+            vec![
                 OverlayHandle::new("center", "Vanishing Point")
                     .with_shape(HandleShape::Crosshair)
                     .with_color([0.35, 0.85, 1.0, 1.0]),
             ],
-            segments: Vec::new(),
-            closed_loop: false,
-        })
+            Vec::new(),
+            Vec::new(),
+        ))
     }
 
     fn render(

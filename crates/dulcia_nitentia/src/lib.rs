@@ -32,9 +32,10 @@ pub use warm_cool_balance::{WARM_COOL_BALANCE_ID, WarmCoolBalanceEffect};
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
     BufferPool, ColorSpace, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin,
-    IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs,
-    Rgba32F, frame_time_to_key, hash_2d_signed, normalized_radius_to_pixels, render_rows_parallel,
-    safe_clamp_f32, safe_div_f32, sanitize_f32,
+    HandleShape, IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySpec,
+    ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs, Rgba32F, frame_time_to_key,
+    hash_2d_signed, normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32,
+    safe_div_f32, sanitize_f32,
 };
 
 /// OpenFX identifier for the Dulcia Nitentia Optical Vignette & Grain effect.
@@ -916,6 +917,73 @@ impl EffectPlugin for FocalTiltEffect {
                     1.0,
                 ),
             ],
+        }
+    }
+
+    fn overlay_spec(&self, params: &ParamSet) -> Option<OverlaySpec> {
+        let radial = params.get_choice("mode", 0, FOCAL_TILT_MODES.len()) == 1;
+        if radial {
+            Some(OverlaySpec::new(
+                vec![
+                    OverlayHandle::new("center", "Focus Center")
+                        .with_shape(HandleShape::Crosshair)
+                        .with_color([0.18, 0.90, 1.0, 1.0]),
+                    OverlayHandle::radius(
+                        "focus_width",
+                        "Focus Radius",
+                        Some("center"),
+                        [0.5, 0.5],
+                        0.0,
+                        0.5,
+                    )
+                    .with_color([1.0, 0.78, 0.22, 1.0]),
+                ],
+                Vec::new(),
+                vec![OverlayGuide::Circle {
+                    center_handle: Some(0),
+                    center_fallback: [0.5, 0.5],
+                    radius_param: "focus_width".to_owned(),
+                    radius_scale: 0.5,
+                    color: [1.0, 0.78, 0.22, 0.85],
+                    dashed: false,
+                }],
+            ))
+        } else {
+            Some(OverlaySpec::new(
+                vec![
+                    OverlayHandle::new("center", "Focus Center")
+                        .with_shape(HandleShape::Crosshair)
+                        .with_color([0.18, 0.90, 1.0, 1.0]),
+                    OverlayHandle::angle(
+                        "angle_deg",
+                        "Band Angle",
+                        Some("center"),
+                        [0.5, 0.5],
+                        0.22,
+                        0.0,
+                    )
+                    .with_color([0.45, 0.92, 1.0, 1.0]),
+                    OverlayHandle::radius(
+                        "focus_width",
+                        "Focus Width",
+                        Some("center"),
+                        [0.5, 0.5],
+                        90.0,
+                        0.5,
+                    )
+                    .with_color([1.0, 0.78, 0.22, 1.0]),
+                ],
+                Vec::new(),
+                vec![OverlayGuide::SpanLine {
+                    anchor_handle: Some(0),
+                    anchor_fallback: [0.5, 0.5],
+                    angle_param: Some("angle_deg".to_owned()),
+                    angle_offset_deg: 0.0,
+                    half_length: 0.45,
+                    color: [0.18, 0.90, 1.0, 0.85],
+                    dashed: false,
+                }],
+            ))
         }
     }
 

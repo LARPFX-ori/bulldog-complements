@@ -40,9 +40,10 @@ use core::f32::consts::TAU;
 use bulldog_core::dsp::{MAX_BLUR_RADIUS_PX, gaussian_approx_blur};
 use bulldog_core::{
     BufferPool, CoreError, CoreResult, DeterministicRng, EffectContext, EffectDescriptor,
-    EffectPlugin, IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RectD, RenderContext,
-    RenderInputs, Rgba32F, hash_u64, normalized_radius_to_pixels, render_rows_parallel,
-    safe_clamp_f32, safe_div_f32, sanitize_f32, sanitize_f64,
+    EffectPlugin, HandleShape, IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySpec,
+    ParamDescriptor, ParamSet, RectD, RenderContext, RenderInputs, Rgba32F, hash_u64,
+    normalized_radius_to_pixels, render_rows_parallel, safe_clamp_f32, safe_div_f32, sanitize_f32,
+    sanitize_f64,
 };
 
 /// OpenFX identifier for the Sapphirus Optical Glow effect.
@@ -828,6 +829,34 @@ impl EffectPlugin for RadialBeamsEffect {
         }
     }
 
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::new("source", "Light Origin")
+                    .with_shape(HandleShape::Circle)
+                    .with_color([1.0, 0.85, 0.25, 1.0]),
+                OverlayHandle::radius(
+                    "length",
+                    "Shaft Length",
+                    Some("source"),
+                    [0.5, 0.75],
+                    -45.0,
+                    0.45,
+                )
+                .with_color([1.0, 0.65, 0.18, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::Circle {
+                center_handle: Some(0),
+                center_fallback: [0.5, 0.75],
+                radius_param: "length".to_owned(),
+                radius_scale: 0.45,
+                color: [1.0, 0.82, 0.28, 0.68],
+                dashed: true,
+            }],
+        ))
+    }
+
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
         let intensity = params.get_double("intensity", 1.2, 0.0, 4.0);
         let length = params.get_double("length", 0.45, 0.0, 1.0);
@@ -1540,6 +1569,40 @@ impl EffectPlugin for ProceduralFlareEffect {
         }
     }
 
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(
+            OverlaySpec::segment(
+                OverlayHandle::new("source", "Flare Source")
+                    .with_shape(HandleShape::Circle)
+                    .with_color([1.0, 0.85, 0.22, 1.0]),
+                OverlayHandle::new("pivot", "Optical Pivot")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([0.18, 0.90, 1.0, 1.0]),
+                [1.0, 0.85, 0.35, 0.75],
+                true,
+            )
+            .with_handle(
+                OverlayHandle::radius(
+                    "scale",
+                    "Flare Scale",
+                    Some("source"),
+                    [0.28, 0.72],
+                    0.0,
+                    0.12,
+                )
+                .with_color([1.0, 0.65, 0.18, 1.0]),
+            )
+            .with_guide(OverlayGuide::Circle {
+                center_handle: Some(0),
+                center_fallback: [0.28, 0.72],
+                radius_param: "scale".to_owned(),
+                radius_scale: 0.12,
+                color: [1.0, 0.82, 0.25, 0.65],
+                dashed: true,
+            }),
+        )
+    }
+
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {
         (params.get_double("intensity", 0.85, 0.0, 3.0) <= 1e-6).then_some(IdentityClip::Source)
     }
@@ -1965,6 +2028,22 @@ impl EffectPlugin for ElectricArcEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(
+            OverlaySpec::segment(
+                OverlayHandle::new("start", "Arc Start")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([0.35, 0.85, 1.0, 1.0]),
+                OverlayHandle::new("end", "Arc End")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([0.65, 0.55, 1.0, 1.0]),
+                [0.45, 0.80, 1.0, 0.90],
+                true,
+            )
+            .with_group_move("Move Arc"),
+        )
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

@@ -14,17 +14,18 @@
 use std::path::Path;
 
 use bulldog_core::{
-    CURRENT_PACKAGE_VERSION, HandleShape, OverlayDrawCmd, ParamKind, ParamValue, StringParamMode,
-    UpdateStatus, open_release_url, safe_clamp_f32, safe_clamp_f64, subdivide_dashed_segment,
+    CURRENT_PACKAGE_VERSION, HandleShape, OverlayDrawCmd, OverlayModifiers, ParamKind, ParamValue,
+    StringParamMode, UpdateStatus, guide_ring_points, open_release_url, safe_clamp_f32,
+    safe_clamp_f64, subdivide_dashed_segment,
 };
 use egui::{
-    Color32, ColorImage, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, TextureHandle,
-    TextureOptions, Vec2,
+    Color32, ColorImage, CornerRadius, CursorIcon, FontId, Key, PointerButton, Pos2, Rect,
+    RichText, Sense, Stroke, TextureHandle, TextureOptions, Vec2,
 };
 
 use crate::catalog::{SUITE_FILTERS, WorkspaceTemplate};
 use crate::plates::TestPlateKind;
-use crate::state::{PreviewResolution, StudioAppState, UpdateCheckUiState};
+use crate::state::{PreviewGuideMode, PreviewResolution, StudioAppState, UpdateCheckUiState};
 
 const ACCENT_AMBER: Color32 = Color32::from_rgb(242, 184, 46);
 const ACCENT_GREEN: Color32 = Color32::from_rgb(66, 196, 118);
@@ -854,14 +855,48 @@ fn draw_center_viewport(
             let (tex_w, tex_h) = if state.cached_size.0 > 0 && state.cached_size.1 > 0 {
                 (state.cached_size.0 as f32, state.cached_size.1 as f32)
             } else {
-                (16.0, 9.0)
+                (640.0, 360.0)
             };
+            let avail_arr = [avail.x.max(1.0), avail.y.max(1.0)];
+            let tex_arr = [tex_w, tex_h];
 
-            let scale = (avail.x / tex_w).min(avail.y / tex_h).max(0.05);
-            let draw_size = Vec2::new(tex_w * scale, tex_h * scale);
+            // Keyboard shortcuts for fast preview interaction when no text field has focus.
+            handle_preview_shortcuts(ctx, state, avail_arr, tex_arr);
 
             let (outer_rect, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
-            let image_rect = Rect::from_center_size(outer_rect.center(), draw_size);
+
+            // Scroll-wheel zoom centered on pointer when hovering the video preview.
+            if response.hovered() {
+                let scroll_y = ctx.input(|i| i.smooth_scroll_delta.y);
+                if scroll_y.abs() > 0.5 {
+                    let factor = (1.0 + scroll_y * 0.0025).clamp(0.75, 1.35);
+                    let cursor_offset = response
+                        .hover_pos()
+                        .map(|p| [p.x - outer_rect.center().x, p.y - outer_rect.center().y])
+                        .unwrap_or([0.0, 0.0]);
+                    state
+                        .viewport
+                        .zoom_around_cursor(factor, cursor_offset, avail_arr, tex_arr);
+                }
+            }
+
+            let space_held = !ctx.wants_keyboard_input() && ctx.input(|i| i.key_down(Key::Space));
+            let middle_drag = response.dragged_by(PointerButton::Middle);
+            let right_drag = response.dragged_by(PointerButton::Secondary);
+            let space_pan = space_held && response.dragged_by(PointerButton::Primary);
+            let is_panning = middle_drag || right_drag || space_pan;
+            if is_panning {
+                let delta = response.drag_delta();
+                state.viewport.pan_by(delta.x, delta.y, avail_arr, tex_arr);
+            }
+
+            let scale = state.viewport.effective_scale(avail_arr, tex_arr);
+            let draw_size = Vec2::new(tex_w * scale, tex_h * scale);
+            let image_center = Pos2::new(
+                outer_rect.center().x + state.viewport.pan[0],
+                outer_rect.center().y + state.viewport.pan[1],
+            );
+            let image_rect = Rect::from_center_size(image_center, draw_size);
 
             let painter = ui.painter_at(outer_rect);
             painter.rect_stroke(
@@ -880,31 +915,110 @@ fn draw_center_viewport(
                 );
             }
 
+            // Reference guides (Rule of Thirds / Broadcast Safe / Center + Grid).
+            draw_preview_guides(&painter, image_rect, state.guide_mode);
+
             // Convert pointer position to OpenFX canonical normalized UV (Y-up: 0 bottom, 1 top).
             let hit_radius_uv = [
-                f64::from(12.0 / image_rect.width().max(1.0)),
-                f64::from(12.0 / image_rect.height().max(1.0)),
+                f64::from(13.0 / image_rect.width().max(1.0)),
+                f64::from(13.0 / image_rect.height().max(1.0)),
             ];
+            let modifiers = ctx.input(|i| OverlayModifiers {
+                shift: i.modifiers.shift,
+                alt: i.modifiers.alt,
+                ctrl: i.modifiers.ctrl || i.modifiers.command,
+            });
+            let split_x =
+                image_rect.left() + safe_clamp_f32(state.split_u, 0.0, 1.0) * image_rect.width();
+            state.hovering_split = false;
 
-            if let Some(pos) = response.interact_pointer_pos().or(response.hover_pos()) {
+            if !is_panning
+                && let Some(pos) = response.interact_pointer_pos().or(response.hover_pos())
+            {
                 let norm_u = f64::from((pos.x - image_rect.left()) / image_rect.width().max(1.0));
                 let norm_v =
                     f64::from(1.0 - (pos.y - image_rect.top()) / image_rect.height().max(1.0));
+                state.last_cursor_uv = Some([norm_u, norm_v]);
 
-                if response.drag_started()
-                    || response.is_pointer_button_down_on() && state.overlay.active().is_none()
-                {
-                    let _ = state.pointer_down([norm_u, norm_v], hit_radius_uv);
+                let near_split = state.split_enabled
+                    && pos.y >= image_rect.top() - 8.0
+                    && pos.y <= image_rect.bottom() + 8.0
+                    && (pos.x - split_x).abs() <= 11.0;
+                state.hovering_split = near_split && state.overlay.active().is_none();
+
+                if response.double_clicked_by(PointerButton::Primary) {
+                    if near_split {
+                        state.split_u = 0.5;
+                        state.dirty = true;
+                        state.status_message = "Centered Split A/B divider (50%).".to_owned();
+                    } else if !state.reset_handle_at([norm_u, norm_v], hit_radius_uv) {
+                        state.viewport.reset_fit();
+                        state.status_message = "Viewport reset to Fit.".to_owned();
+                    }
+                } else {
+                    let primary_down = response.drag_started_by(PointerButton::Primary)
+                        || (response.is_pointer_button_down_on()
+                            && ctx.input(|i| i.pointer.primary_down())
+                            && state.overlay.active().is_none()
+                            && !state.dragging_split);
+
+                    if primary_down {
+                        if state.hovering_split {
+                            state.dragging_split = true;
+                        } else if modifiers.alt
+                            && state.reset_handle_at([norm_u, norm_v], hit_radius_uv)
+                        {
+                            // Alt+Click resets the handle directly.
+                        } else {
+                            let _ = state.pointer_down([norm_u, norm_v], hit_radius_uv);
+                        }
+                    }
+
+                    if state.dragging_split {
+                        let new_u = safe_clamp_f32(norm_u as f32, 0.02, 0.98);
+                        if (new_u - state.split_u).abs() > 1e-4 {
+                            state.split_u = new_u;
+                            state.dirty = true;
+                        }
+                    } else if response.dragged_by(PointerButton::Primary) || response.hovered() {
+                        let _ = state.pointer_motion_with_modifiers(
+                            [norm_u, norm_v],
+                            hit_radius_uv,
+                            modifiers,
+                        );
+                    }
                 }
-                if response.dragged() || response.hovered() {
-                    let _ = state.pointer_motion([norm_u, norm_v], hit_radius_uv);
-                }
+            } else if !response.hovered() && !response.dragged() {
+                state.last_cursor_uv = None;
             }
-            if response.drag_stopped() {
+
+            if response.drag_stopped()
+                || !ctx.input(|i| i.pointer.primary_down()) && state.dragging_split
+            {
                 state.pointer_up();
             }
 
-            // Paint interactive Level 2 vector overlay handles & segments directly over preview.
+            // Contextual cursor icon inside the video preview.
+            if is_panning || state.overlay.active().is_some() {
+                ctx.set_cursor_icon(CursorIcon::Grabbing);
+            } else if state.dragging_split || state.hovering_split {
+                ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+            } else if response.hovered() && (space_held || state.overlay.hovered().is_some()) {
+                ctx.set_cursor_icon(CursorIcon::Grab);
+            }
+
+            // Draggable Split A/B wipe divider painted directly on top of the preview.
+            if state.split_enabled {
+                draw_split_divider_overlay(
+                    &painter,
+                    image_rect,
+                    state.split_u,
+                    state.hovering_split,
+                    state.dragging_split,
+                );
+            }
+
+            // Paint interactive Level 2 vector overlay handles, circles & segments directly over preview.
             if let Some((spec, cmds)) = state.current_overlay() {
                 let uv_to_screen = |uv: [f32; 2]| -> Pos2 {
                     Pos2::new(
@@ -912,6 +1026,7 @@ fn draw_center_viewport(
                         image_rect.top() + (1.0 - uv[1]) * image_rect.height(),
                     )
                 };
+                let guide_ring = guide_ring_points();
 
                 let mut handle_index = 0usize;
                 for cmd in cmds {
@@ -924,14 +1039,64 @@ fn draw_center_viewport(
                             width_px,
                         } => {
                             let c = linear_rgba_to_color32(color);
+                            let shadow =
+                                Stroke::new(width_px + 2.0, Color32::from_black_alpha(150));
                             let stroke = Stroke::new(width_px, c);
                             if dashed {
                                 for (sa, sb) in subdivide_dashed_segment(a, b, 18) {
-                                    painter
-                                        .line_segment([uv_to_screen(sa), uv_to_screen(sb)], stroke);
+                                    let p0 = uv_to_screen(sa);
+                                    let p1 = uv_to_screen(sb);
+                                    painter.line_segment([p0, p1], shadow);
+                                    painter.line_segment([p0, p1], stroke);
                                 }
                             } else {
-                                painter.line_segment([uv_to_screen(a), uv_to_screen(b)], stroke);
+                                let p0 = uv_to_screen(a);
+                                let p1 = uv_to_screen(b);
+                                painter.line_segment([p0, p1], shadow);
+                                painter.line_segment([p0, p1], stroke);
+                            }
+                        }
+                        OverlayDrawCmd::Circle {
+                            center,
+                            radius,
+                            color,
+                            dashed,
+                            width_px,
+                        } => {
+                            let c = linear_rgba_to_color32(color);
+                            let shadow =
+                                Stroke::new(width_px + 2.0, Color32::from_black_alpha(150));
+                            let stroke = Stroke::new(width_px, c);
+                            if dashed {
+                                for i in (0..guide_ring.len()).step_by(2) {
+                                    if let (Some(p0), Some(p1)) = (
+                                        guide_ring.get(i),
+                                        guide_ring.get((i + 1) % guide_ring.len()),
+                                    ) {
+                                        let s0 = uv_to_screen([
+                                            center[0] + p0[0] * radius[0],
+                                            center[1] + p0[1] * radius[1],
+                                        ]);
+                                        let s1 = uv_to_screen([
+                                            center[0] + p1[0] * radius[0],
+                                            center[1] + p1[1] * radius[1],
+                                        ]);
+                                        painter.line_segment([s0, s1], shadow);
+                                        painter.line_segment([s0, s1], stroke);
+                                    }
+                                }
+                            } else {
+                                let pts: Vec<Pos2> = guide_ring
+                                    .iter()
+                                    .map(|p| {
+                                        uv_to_screen([
+                                            center[0] + p[0] * radius[0],
+                                            center[1] + p[1] * radius[1],
+                                        ])
+                                    })
+                                    .collect();
+                                painter.add(egui::Shape::closed_line(pts.clone(), shadow));
+                                painter.add(egui::Shape::closed_line(pts, stroke));
                             }
                         }
                         OverlayDrawCmd::Handle {
@@ -951,13 +1116,15 @@ fn draw_center_viewport(
                                 radius_px
                             };
                             let col = if active {
+                                ACCENT_AMBER
+                            } else if hovered {
                                 Color32::WHITE
                             } else {
                                 linear_rgba_to_color32(color)
                             };
                             let outline =
                                 Stroke::new(if active || hovered { 2.4_f32 } else { 1.8_f32 }, col);
-                            let shadow = Stroke::new(3.8_f32, Color32::from_black_alpha(180));
+                            let shadow = Stroke::new(3.8_f32, Color32::from_black_alpha(190));
 
                             match shape {
                                 HandleShape::Circle => {
@@ -1000,19 +1167,59 @@ fn draw_center_viewport(
                                     painter.line_segment([h0, h1], outline);
                                     painter.line_segment([v0, v1], outline);
                                 }
+                                HandleShape::Rotate => {
+                                    let r_in = r * 0.85;
+                                    let r_out = r * 1.3;
+                                    painter.circle_stroke(center, r_in, shadow);
+                                    painter.circle_stroke(center, r_in, outline);
+                                    for [dx, dy] in
+                                        [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]]
+                                    {
+                                        let p0 =
+                                            Pos2::new(center.x + dx * r_in, center.y + dy * r_in);
+                                        let p1 =
+                                            Pos2::new(center.x + dx * r_out, center.y + dy * r_out);
+                                        painter.line_segment([p0, p1], shadow);
+                                        painter.line_segment([p0, p1], outline);
+                                    }
+                                    painter.circle_filled(center, 2.0, col);
+                                }
+                                HandleShape::Move => {
+                                    let d = r * 0.65;
+                                    let pts = vec![
+                                        Pos2::new(center.x, center.y - d),
+                                        Pos2::new(center.x + d, center.y),
+                                        Pos2::new(center.x, center.y + d),
+                                        Pos2::new(center.x - d, center.y),
+                                    ];
+                                    let h0 = Pos2::new(center.x - r * 1.3, center.y);
+                                    let h1 = Pos2::new(center.x + r * 1.3, center.y);
+                                    let v0 = Pos2::new(center.x, center.y - r * 1.3);
+                                    let v1 = Pos2::new(center.x, center.y + r * 1.3);
+                                    painter.line_segment([h0, h1], shadow);
+                                    painter.line_segment([v0, v1], shadow);
+                                    painter.add(egui::Shape::closed_line(pts.clone(), shadow));
+                                    painter.line_segment([h0, h1], outline);
+                                    painter.line_segment([v0, v1], outline);
+                                    painter.add(egui::Shape::closed_line(pts, outline));
+                                }
                             }
 
                             if hovered || active {
-                                if let Some(h) = spec.handles.get(handle_index) {
-                                    let label_pos =
-                                        Pos2::new(center.x + r + 5.0, center.y - r - 4.0);
-                                    painter.text(
-                                        label_pos,
-                                        egui::Align2::LEFT_BOTTOM,
-                                        &h.label,
-                                        FontId::proportional(12.0),
-                                        Color32::WHITE,
-                                    );
+                                let badge_text = state
+                                    .handle_label_and_readout(handle_index)
+                                    .map(|(label, val)| {
+                                        if val.is_empty() {
+                                            label
+                                        } else {
+                                            format!("{label}  {val}")
+                                        }
+                                    })
+                                    .or_else(|| {
+                                        spec.handles.get(handle_index).map(|h| h.label.clone())
+                                    });
+                                if let Some(text) = badge_text {
+                                    draw_handle_value_badge(&painter, center, r, &text, active);
                                 }
                             }
                             handle_index += 1;
@@ -1020,7 +1227,405 @@ fn draw_center_viewport(
                     }
                 }
             }
+
+            // Floating on-preview HUD controls (zoom, handles, A/B, guides, play + telemetry strip).
+            draw_floating_preview_hud(ctx, state, outer_rect, scale, tex_arr);
         });
+}
+
+fn handle_preview_shortcuts(
+    ctx: &egui::Context,
+    state: &mut StudioAppState,
+    avail: [f32; 2],
+    tex: [f32; 2],
+) {
+    if ctx.wants_keyboard_input() {
+        return;
+    }
+    let mut toggle_play = false;
+    let mut zoom_fit = false;
+    let mut zoom_exact: Option<f32> = None;
+    let mut zoom_factor: Option<f32> = None;
+    let mut toggle_handles = false;
+    let mut toggle_split = false;
+    let mut cycle_guides = false;
+    let mut reset_hovered = false;
+
+    ctx.input(|i| {
+        if i.key_pressed(Key::Space) && !i.pointer.primary_down() {
+            toggle_play = true;
+        }
+        if i.key_pressed(Key::F) || i.key_pressed(Key::Num0) {
+            zoom_fit = true;
+        }
+        if i.key_pressed(Key::Num1) {
+            zoom_exact = Some(1.0);
+        }
+        if i.key_pressed(Key::Num2) {
+            zoom_exact = Some(2.0);
+        }
+        if i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals) {
+            zoom_factor = Some(1.25);
+        }
+        if i.key_pressed(Key::Minus) {
+            zoom_factor = Some(0.8);
+        }
+        if i.key_pressed(Key::H) {
+            toggle_handles = true;
+        }
+        if i.key_pressed(Key::B) {
+            toggle_split = true;
+        }
+        if i.key_pressed(Key::G) {
+            cycle_guides = true;
+        }
+        if i.key_pressed(Key::R) {
+            reset_hovered = true;
+        }
+    });
+
+    if toggle_play {
+        state.playing = !state.playing;
+    }
+    if zoom_fit {
+        state.viewport.reset_fit();
+    } else if let Some(z) = zoom_exact {
+        state.viewport.set_exact_zoom(z);
+    } else if let Some(f) = zoom_factor {
+        state.viewport.zoom_around_cursor(f, [0.0, 0.0], avail, tex);
+    }
+    if toggle_handles {
+        state.show_overlay_handles = !state.show_overlay_handles;
+    }
+    if toggle_split {
+        state.split_enabled = !state.split_enabled;
+        state.dirty = true;
+    }
+    if cycle_guides {
+        state.guide_mode = state.guide_mode.cycle();
+    }
+    if reset_hovered {
+        let _ = state.reset_hovered_handle();
+    }
+}
+
+fn draw_preview_guides(painter: &egui::Painter, rect: Rect, mode: PreviewGuideMode) {
+    let thin = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 72));
+    match mode {
+        PreviewGuideMode::None => {}
+        PreviewGuideMode::RuleOfThirds => {
+            for frac in [1.0_f32 / 3.0, 2.0_f32 / 3.0] {
+                let x = rect.left() + rect.width() * frac;
+                let y = rect.top() + rect.height() * frac;
+                painter.line_segment(
+                    [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+                    thin,
+                );
+                painter.line_segment(
+                    [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+                    thin,
+                );
+            }
+        }
+        PreviewGuideMode::SafeAreas => {
+            let action_rect = Rect::from_center_size(rect.center(), rect.size() * 0.90);
+            let title_rect = Rect::from_center_size(rect.center(), rect.size() * 0.80);
+            painter.rect_stroke(
+                action_rect,
+                CornerRadius::ZERO,
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(242, 184, 46, 130)),
+                egui::StrokeKind::Inside,
+            );
+            painter.rect_stroke(
+                title_rect,
+                CornerRadius::ZERO,
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(90, 210, 255, 130)),
+                egui::StrokeKind::Inside,
+            );
+            let c = rect.center();
+            painter.line_segment(
+                [Pos2::new(c.x - 10.0, c.y), Pos2::new(c.x + 10.0, c.y)],
+                thin,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - 10.0), Pos2::new(c.x, c.y + 10.0)],
+                thin,
+            );
+        }
+        PreviewGuideMode::CrosshairGrid => {
+            for idx in 1..4 {
+                let frac = (idx as f32) * 0.25;
+                let stroke = if idx == 2 {
+                    Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(242, 184, 46, 110))
+                } else {
+                    thin
+                };
+                let x = rect.left() + rect.width() * frac;
+                let y = rect.top() + rect.height() * frac;
+                painter.line_segment(
+                    [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+                    stroke,
+                );
+                painter.line_segment(
+                    [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+                    stroke,
+                );
+            }
+        }
+    }
+}
+
+fn draw_split_divider_overlay(
+    painter: &egui::Painter,
+    image_rect: Rect,
+    split_u: f32,
+    hovered: bool,
+    dragging: bool,
+) {
+    let x = image_rect.left() + safe_clamp_f32(split_u, 0.0, 1.0) * image_rect.width();
+    let line_col = if dragging {
+        Color32::WHITE
+    } else if hovered {
+        ACCENT_AMBER
+    } else {
+        Color32::from_rgba_unmultiplied(242, 184, 46, 220)
+    };
+    let top = Pos2::new(x, image_rect.top());
+    let bot = Pos2::new(x, image_rect.bottom());
+    painter.line_segment(
+        [top, bot],
+        Stroke::new(4.0_f32, Color32::from_black_alpha(150)),
+    );
+    painter.line_segment([top, bot], Stroke::new(2.0_f32, line_col));
+
+    // Draggable center grip pill.
+    let mid = Pos2::new(x, image_rect.center().y);
+    let grip_rect = Rect::from_center_size(mid, Vec2::new(26.0, 26.0));
+    painter.rect_filled(
+        grip_rect,
+        CornerRadius::same(13),
+        Color32::from_rgba_unmultiplied(18, 20, 26, 225),
+    );
+    painter.rect_stroke(
+        grip_rect,
+        CornerRadius::same(13),
+        Stroke::new(1.8_f32, line_col),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        mid,
+        egui::Align2::CENTER_CENTER,
+        "<>",
+        FontId::monospace(11.0),
+        line_col,
+    );
+
+    // Subtle Original / Effect corner tags inside the frame.
+    let tag_bg = Color32::from_rgba_unmultiplied(14, 16, 20, 185);
+    let left_tag = Rect::from_min_size(
+        Pos2::new(image_rect.left() + 8.0, image_rect.top() + 8.0),
+        Vec2::new(62.0, 18.0),
+    );
+    let right_tag = Rect::from_min_size(
+        Pos2::new(image_rect.right() - 62.0, image_rect.top() + 8.0),
+        Vec2::new(54.0, 18.0),
+    );
+    painter.rect_filled(left_tag, CornerRadius::same(4), tag_bg);
+    painter.text(
+        left_tag.center(),
+        egui::Align2::CENTER_CENTER,
+        "BEFORE",
+        FontId::proportional(10.5),
+        Color32::from_rgb(205, 212, 224),
+    );
+    painter.rect_filled(right_tag, CornerRadius::same(4), tag_bg);
+    painter.text(
+        right_tag.center(),
+        egui::Align2::CENTER_CENTER,
+        "AFTER",
+        FontId::proportional(10.5),
+        ACCENT_AMBER,
+    );
+}
+
+fn draw_handle_value_badge(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius_px: f32,
+    text: &str,
+    active: bool,
+) {
+    let font = FontId::proportional(11.5);
+    let galley = painter.layout_no_wrap(
+        text.to_owned(),
+        font,
+        if active { ACCENT_AMBER } else { Color32::WHITE },
+    );
+    let pad = Vec2::new(6.0, 3.0);
+    let anchor = Pos2::new(center.x + radius_px + 7.0, center.y - radius_px - 4.0);
+    let bg_rect = Rect::from_min_size(
+        Pos2::new(anchor.x, anchor.y - galley.size().y - pad.y * 2.0),
+        galley.size() + pad * 2.0,
+    );
+    painter.rect_filled(
+        bg_rect,
+        CornerRadius::same(4),
+        Color32::from_rgba_unmultiplied(16, 18, 24, 220),
+    );
+    painter.rect_stroke(
+        bg_rect,
+        CornerRadius::same(4),
+        Stroke::new(
+            1.0_f32,
+            if active {
+                ACCENT_AMBER
+            } else {
+                Color32::from_rgba_unmultiplied(120, 132, 152, 180)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(bg_rect.min + pad, galley, Color32::WHITE);
+}
+
+fn draw_floating_preview_hud(
+    ctx: &egui::Context,
+    state: &mut StudioAppState,
+    outer_rect: Rect,
+    effective_scale: f32,
+    tex_size: [f32; 2],
+) {
+    let hud_frame = egui::Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(18, 21, 28, 215))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 63, 78)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 4));
+
+    // Top-left floating interaction toolbar inside the video preview.
+    egui::Area::new(egui::Id::new("bulldog_preview_hud_top"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(Pos2::new(outer_rect.left() + 8.0, outer_rect.top() + 8.0))
+        .show(ctx, |ui| {
+            hud_frame.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+
+                    let fit_active = state.viewport.fit_mode;
+                    if hud_toggle_btn(ui, "Fit", fit_active)
+                        .on_hover_text("Fit video to preview (F / 0)")
+                        .clicked()
+                    {
+                        state.viewport.reset_fit();
+                    }
+                    for (label, z) in [("50%", 0.5_f32), ("100%", 1.0_f32), ("200%", 2.0_f32)] {
+                        let active =
+                            !state.viewport.fit_mode && (state.viewport.zoom - z).abs() < 0.03;
+                        if hud_toggle_btn(ui, label, active).clicked() {
+                            state.viewport.set_exact_zoom(z);
+                        }
+                    }
+                    ui.label(
+                        RichText::new(format!("{:.0}%", effective_scale * 100.0))
+                            .monospace()
+                            .small()
+                            .color(Color32::from_rgb(175, 185, 200)),
+                    );
+
+                    ui.separator();
+
+                    if hud_toggle_btn(ui, "Handles", state.show_overlay_handles)
+                        .on_hover_text("Toggle on-screen handles (H)")
+                        .clicked()
+                    {
+                        state.show_overlay_handles = !state.show_overlay_handles;
+                    }
+                    if hud_toggle_btn(ui, "A/B", state.split_enabled)
+                        .on_hover_text("Toggle draggable Before/After wipe (B)")
+                        .clicked()
+                    {
+                        state.split_enabled = !state.split_enabled;
+                        state.dirty = true;
+                    }
+                    if hud_toggle_btn(
+                        ui,
+                        state.guide_mode.label(),
+                        state.guide_mode != PreviewGuideMode::None,
+                    )
+                    .on_hover_text("Cycle composition & broadcast safe guides (G)")
+                    .clicked()
+                    {
+                        state.guide_mode = state.guide_mode.cycle();
+                    }
+                    if hud_toggle_btn(
+                        ui,
+                        if state.playing { "Pause" } else { "Play" },
+                        state.playing,
+                    )
+                    .on_hover_text("Play / Pause preview (Space)")
+                    .clicked()
+                    {
+                        state.playing = !state.playing;
+                    }
+                });
+            });
+        });
+
+    // Bottom-left telemetry & modifier hint strip inside the video preview.
+    let bottom_y = (outer_rect.bottom() - 32.0).max(outer_rect.top() + 44.0);
+    egui::Area::new(egui::Id::new("bulldog_preview_hud_bottom"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(Pos2::new(outer_rect.left() + 8.0, bottom_y))
+        .show(ctx, |ui| {
+            hud_frame.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+
+                    if let Some(uv) = state.last_cursor_uv {
+                        let px = (uv[0] * f64::from(tex_size[0])).round() as i32;
+                        let py = (uv[1] * f64::from(tex_size[1])).round() as i32;
+                        ui.label(
+                            RichText::new(format!(
+                                "UV {:.2}, {:.2}  |  PX {}, {}",
+                                uv[0], uv[1], px, py
+                            ))
+                            .monospace()
+                            .small()
+                            .color(Color32::from_rgb(190, 200, 215)),
+                        );
+                    }
+
+                    if let Some(readout) = &state.active_handle_readout {
+                        ui.label(RichText::new(readout).strong().small().color(ACCENT_AMBER));
+                    } else {
+                        ui.label(
+                            RichText::new(
+                                "Shift: Snap/Axis  •  Alt: Fine/Reset  •  Scroll: Zoom  •  Mid-Drag: Pan",
+                            )
+                            .small()
+                            .color(Color32::from_rgb(142, 152, 168)),
+                        );
+                    }
+                });
+            });
+        });
+}
+
+fn hud_toggle_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
+    let text = RichText::new(label).small().color(if active {
+        Color32::BLACK
+    } else {
+        Color32::from_rgb(215, 222, 232)
+    });
+    let fill = if active {
+        ACCENT_AMBER
+    } else {
+        Color32::from_rgb(36, 40, 50)
+    };
+    ui.add(
+        egui::Button::new(text)
+            .fill(fill)
+            .corner_radius(CornerRadius::same(4)),
+    )
 }
 
 fn linear_rgba_to_color32(rgba: [f32; 4]) -> Color32 {

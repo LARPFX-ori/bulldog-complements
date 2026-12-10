@@ -126,6 +126,17 @@ pub const K_OFX_INTERACT_PROP_SLAVE_TO_PARAM: &CStr = c"OfxInteractPropSlaveToPa
 pub const K_OFX_INTERACT_PROP_PIXEL_SCALE: &CStr = c"OfxInteractPropPixelScale";
 pub const K_OFX_INTERACT_PROP_PEN_POSITION: &CStr = c"OfxInteractPropPenPosition";
 pub const K_OFX_INTERACT_PROP_VIEWPORT_SIZE: &CStr = c"OfxInteractPropViewportSize";
+pub const K_OFX_PROP_KEY_SYM: &CStr = c"OfxPropKeySym";
+
+// Standard OpenFX 1.4 / X11 key symbols for modifier and shortcut handling in viewport overlays.
+pub const K_OFX_KEY_SHIFT_L: c_int = 0xffe1;
+pub const K_OFX_KEY_SHIFT_R: c_int = 0xffe2;
+pub const K_OFX_KEY_CONTROL_L: c_int = 0xffe3;
+pub const K_OFX_KEY_CONTROL_R: c_int = 0xffe4;
+pub const K_OFX_KEY_ALT_L: c_int = 0xffe9;
+pub const K_OFX_KEY_ALT_R: c_int = 0xffea;
+pub const K_OFX_KEY_LOWER_R: c_int = 0x0072;
+pub const K_OFX_KEY_UPPER_R: c_int = 0x0052;
 
 pub const K_OFX_IMAGE_EFFECT_PROP_GROUPING: &CStr = c"OfxImageEffectPluginPropGrouping";
 pub const K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_CONTEXTS: &CStr =

@@ -2,8 +2,9 @@
 
 use bulldog_core::{
     AuxClipDescriptor, BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor,
-    EffectPlugin, IdentityClip, LinearFrame, ParamDescriptor, ParamSet, RenderContext,
-    RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    EffectPlugin, HandleShape, IdentityClip, LinearFrame, OverlayHandle, OverlaySegment,
+    OverlaySpec, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
+    render_rows_parallel, safe_clamp_f32, safe_div_f32,
 };
 
 use crate::Homography;
@@ -142,6 +143,97 @@ impl EffectPlugin for CleanPlateFillEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        let dst_col = [0.18, 0.95, 0.52, 1.0];
+        let ref_col = [1.0, 0.72, 0.20, 0.90];
+        let handles = vec![
+            OverlayHandle::new("dst_bl", "Target BL")
+                .with_color(dst_col)
+                .with_shape(HandleShape::Square),
+            OverlayHandle::new("dst_br", "Target BR")
+                .with_color(dst_col)
+                .with_shape(HandleShape::Square),
+            OverlayHandle::new("dst_tr", "Target TR")
+                .with_color(dst_col)
+                .with_shape(HandleShape::Square),
+            OverlayHandle::new("dst_tl", "Target TL")
+                .with_color(dst_col)
+                .with_shape(HandleShape::Square),
+            OverlayHandle::new("ref_bl", "Plate BL")
+                .with_color(ref_col)
+                .with_shape(HandleShape::Diamond),
+            OverlayHandle::new("ref_br", "Plate BR")
+                .with_color(ref_col)
+                .with_shape(HandleShape::Diamond),
+            OverlayHandle::new("ref_tr", "Plate TR")
+                .with_color(ref_col)
+                .with_shape(HandleShape::Diamond),
+            OverlayHandle::new("ref_tl", "Plate TL")
+                .with_color(ref_col)
+                .with_shape(HandleShape::Diamond),
+            OverlayHandle::group_move(
+                "Move Target Quad",
+                vec![
+                    "dst_bl".to_owned(),
+                    "dst_br".to_owned(),
+                    "dst_tr".to_owned(),
+                    "dst_tl".to_owned(),
+                ],
+            ),
+        ];
+        let segments = vec![
+            OverlaySegment {
+                from_handle: 0,
+                to_handle: 1,
+                color: dst_col,
+                dashed: false,
+            },
+            OverlaySegment {
+                from_handle: 1,
+                to_handle: 2,
+                color: dst_col,
+                dashed: false,
+            },
+            OverlaySegment {
+                from_handle: 2,
+                to_handle: 3,
+                color: dst_col,
+                dashed: false,
+            },
+            OverlaySegment {
+                from_handle: 3,
+                to_handle: 0,
+                color: dst_col,
+                dashed: false,
+            },
+            OverlaySegment {
+                from_handle: 4,
+                to_handle: 5,
+                color: ref_col,
+                dashed: true,
+            },
+            OverlaySegment {
+                from_handle: 5,
+                to_handle: 6,
+                color: ref_col,
+                dashed: true,
+            },
+            OverlaySegment {
+                from_handle: 6,
+                to_handle: 7,
+                color: ref_col,
+                dashed: true,
+            },
+            OverlaySegment {
+                from_handle: 7,
+                to_handle: 4,
+                color: ref_col,
+                dashed: true,
+            },
+        ];
+        Some(OverlaySpec::new(handles, segments, Vec::new()))
     }
 
     fn aux_clips(&self) -> Vec<AuxClipDescriptor> {

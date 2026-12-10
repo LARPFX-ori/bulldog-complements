@@ -187,7 +187,7 @@ impl EffectPlugin for PolyMatteEffect {
                     .with_shape(HandleShape::Square)
             })
             .collect();
-        Some(OverlaySpec::polygon(handles, [0.12, 0.92, 1.0, 0.95]))
+        Some(OverlaySpec::polygon(handles, [0.12, 0.92, 1.0, 0.95]).with_group_move("Move Polygon"))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

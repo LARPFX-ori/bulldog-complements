@@ -4,9 +4,9 @@
 //! with optional Sobel bevel edge glint and alpha masking for logos and titles.
 
 use bulldog_core::{
-    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, IdentityClip,
-    LinearFrame, ParamDescriptor, ParamSet, RenderContext, RenderInputs, Rgba32F,
-    render_rows_parallel, safe_clamp_f32, safe_div_f32,
+    BufferPool, CoreError, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, HandleShape,
+    IdentityClip, LinearFrame, OverlayGuide, OverlayHandle, OverlaySpec, ParamDescriptor, ParamSet,
+    RenderContext, RenderInputs, Rgba32F, render_rows_parallel, safe_clamp_f32, safe_div_f32,
 };
 
 /// OpenFX identifier for the Sapphirus Light Sweep effect.
@@ -90,6 +90,37 @@ impl EffectPlugin for LightSweepEffect {
                 ),
             ],
         }
+    }
+
+    fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
+        Some(OverlaySpec::new(
+            vec![
+                OverlayHandle::new("center", "Sweep Center")
+                    .with_shape(HandleShape::Crosshair)
+                    .with_color([1.0, 0.90, 0.35, 1.0]),
+                OverlayHandle::angle(
+                    "angle_deg",
+                    "Beam Angle",
+                    Some("center"),
+                    [0.5, 0.5],
+                    0.20,
+                    0.0,
+                )
+                .with_color([0.45, 0.92, 1.0, 1.0]),
+                OverlayHandle::radius("width", "Beam Width", Some("center"), [0.5, 0.5], 90.0, 1.0)
+                    .with_color([1.0, 0.72, 0.20, 1.0]),
+            ],
+            Vec::new(),
+            vec![OverlayGuide::SpanLine {
+                anchor_handle: Some(0),
+                anchor_fallback: [0.5, 0.5],
+                angle_param: Some("angle_deg".to_owned()),
+                angle_offset_deg: 0.0,
+                half_length: 0.42,
+                color: [1.0, 0.92, 0.45, 0.80],
+                dashed: true,
+            }],
+        ))
     }
 
     fn is_identity(&self, params: &ParamSet, _frame_time: f64) -> Option<IdentityClip> {

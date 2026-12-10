@@ -246,15 +246,24 @@ impl EffectPlugin for TimecodeSlateGenerator {
     }
 
     fn overlay_spec(&self, _params: &ParamSet) -> Option<OverlaySpec> {
-        Some(OverlaySpec {
-            handles: vec![
+        Some(OverlaySpec::new(
+            vec![
                 OverlayHandle::new("position", "Slate Center")
                     .with_shape(HandleShape::Crosshair)
                     .with_color([1.0, 0.80, 0.24, 1.0]),
+                OverlayHandle::radius(
+                    "scale",
+                    "Digit Scale",
+                    Some("position"),
+                    [0.5, 0.5],
+                    90.0,
+                    0.5,
+                )
+                .with_color([0.35, 0.88, 1.0, 1.0]),
             ],
-            segments: Vec::new(),
-            closed_loop: false,
-        })
+            Vec::new(),
+            Vec::new(),
+        ))
     }
 
     fn render(

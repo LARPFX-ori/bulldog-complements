@@ -17,6 +17,7 @@ pub mod edge_glow;
 pub mod heat_haze;
 pub mod lens_bokeh;
 pub mod light_sweep;
+pub mod multi_glow;
 pub mod neon_path;
 pub mod pixel_sort;
 pub mod solarize_curve;
@@ -29,6 +30,7 @@ pub use edge_glow::{EDGE_GLOW_ID, EdgeGlowEffect};
 pub use heat_haze::{HEAT_HAZE_ID, HeatHazeEffect};
 pub use lens_bokeh::{LENS_BOKEH_ID, LensBokehEffect};
 pub use light_sweep::{LIGHT_SWEEP_ID, LightSweepEffect};
+pub use multi_glow::{MULTI_GLOW_ID, MultiGlowEffect};
 pub use neon_path::{NEON_PATH_ID, NeonPathEffect};
 pub use pixel_sort::{PIXEL_SORT_ID, PixelSortEffect};
 pub use solarize_curve::{SOLARIZE_CURVE_ID, SolarizeCurveEffect};
@@ -2266,6 +2268,7 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(NeonPathEffect),
         Box::new(HeatHazeEffect),
         Box::new(ChromeFinishEffect),
+        Box::new(MultiGlowEffect),
     ]
 }
 
@@ -2402,6 +2405,13 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(ChromeFinishEffect)
+    ),
+    (
+        SAPPHIRUS_MULTI_GLOW,
+        c"br.com.bulldog.complements.sapphirus.multi_glow",
+        1,
+        0,
+        || Box::new(MultiGlowEffect)
     ),
 );
 

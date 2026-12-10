@@ -557,6 +557,10 @@ impl TextTitleEffect {
 }
 
 impl EffectPlugin for TextTitleEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: TEXT_TITLE_ID.to_owned(),

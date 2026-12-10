@@ -242,15 +242,20 @@ impl StudioStack {
                         temporal: source.temporal,
                     }
                 }
-                EffectContext::Generator | EffectContext::Filter | EffectContext::General => {
-                    RenderInputs {
-                        source: Some(&current),
-                        source_from: None,
-                        source_to: None,
-                        aux: source.aux,
-                        temporal: source.temporal,
-                    }
-                }
+                EffectContext::Generator => RenderInputs {
+                    source: None,
+                    source_from: None,
+                    source_to: None,
+                    aux: source.aux,
+                    temporal: source.temporal,
+                },
+                EffectContext::Filter | EffectContext::General => RenderInputs {
+                    source: Some(&current),
+                    source_from: None,
+                    source_to: None,
+                    aux: source.aux,
+                    temporal: source.temporal,
+                },
             };
 
             plugin.render(&inputs, &mut next_frame, &node.params, &render_ctx, pool)?;

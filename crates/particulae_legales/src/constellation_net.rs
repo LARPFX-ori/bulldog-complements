@@ -67,6 +67,10 @@ fn dist_point_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -
 pub struct ConstellationNetEffect;
 
 impl EffectPlugin for ConstellationNetEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: CONSTELLATION_NET_ID.to_owned(),

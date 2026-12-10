@@ -31,11 +31,12 @@ use crate::abi::{
     K_OFX_IMAGE_EFFECT_PROP_PIXEL_DEPTH, K_OFX_IMAGE_EFFECT_PROP_PREMULTIPLICATION,
     K_OFX_IMAGE_EFFECT_PROP_REGION_OF_DEFINITION, K_OFX_IMAGE_EFFECT_PROP_REGION_OF_INTEREST,
     K_OFX_IMAGE_EFFECT_PROP_RENDER_SCALE, K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE,
-    K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_FROM, K_OFX_IMAGE_EFFECT_SUITE, K_OFX_IMAGE_OPAQUE,
-    K_OFX_IMAGE_PREMULTIPLIED, K_OFX_IMAGE_PROP_BOUNDS, K_OFX_IMAGE_PROP_DATA,
-    K_OFX_IMAGE_PROP_ROW_BYTES, K_OFX_IMAGE_UNPREMULTIPLIED, K_OFX_INTERACT_ACTION_DRAW,
-    K_OFX_INTERACT_ACTION_KEY_DOWN, K_OFX_INTERACT_ACTION_KEY_UP, K_OFX_INTERACT_ACTION_LOSE_FOCUS,
-    K_OFX_INTERACT_ACTION_PEN_DOWN, K_OFX_INTERACT_ACTION_PEN_MOTION, K_OFX_INTERACT_ACTION_PEN_UP,
+    K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_FROM, K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_CONTEXTS,
+    K_OFX_IMAGE_EFFECT_SUITE, K_OFX_IMAGE_OPAQUE, K_OFX_IMAGE_PREMULTIPLIED,
+    K_OFX_IMAGE_PROP_BOUNDS, K_OFX_IMAGE_PROP_DATA, K_OFX_IMAGE_PROP_ROW_BYTES,
+    K_OFX_IMAGE_UNPREMULTIPLIED, K_OFX_INTERACT_ACTION_DRAW, K_OFX_INTERACT_ACTION_KEY_DOWN,
+    K_OFX_INTERACT_ACTION_KEY_UP, K_OFX_INTERACT_ACTION_LOSE_FOCUS, K_OFX_INTERACT_ACTION_PEN_DOWN,
+    K_OFX_INTERACT_ACTION_PEN_MOTION, K_OFX_INTERACT_ACTION_PEN_UP,
     K_OFX_INTERACT_PROP_PEN_POSITION, K_OFX_INTERACT_PROP_PIXEL_SCALE,
     K_OFX_INTERACT_PROP_SLAVE_TO_PARAM, K_OFX_INTERACT_SUITE, K_OFX_PARAM_PROP_DEFAULT,
     K_OFX_PARAMETER_SUITE, K_OFX_PROP_EFFECT_INSTANCE, K_OFX_PROP_KEY_SYM, K_OFX_PROP_NAME,
@@ -75,6 +76,8 @@ struct MockClip {
     props: Box<MockPropertySet>,
     image: Option<MockClipImage>,
     temporal_images: BTreeMap<i64, MockClipImage>,
+    forbid_rod_query: bool,
+    rod_queried_while_forbidden: bool,
 }
 
 struct MockEffectState {
@@ -532,6 +535,7 @@ pub struct MockLifecycleOptions {
 pub struct MockLifecycleReport {
     pub load_status: OfxStatus,
     pub describe_status: OfxStatus,
+    pub supported_contexts: Vec<String>,
     pub describe_in_context_status: OfxStatus,
     pub create_status: OfxStatus,
     pub instance_changed_status: Option<OfxStatus>,
@@ -548,6 +552,7 @@ pub struct MockLifecycleReport {
     pub unload_status: OfxStatus,
     pub output_bytes: Vec<u8>,
     pub released_images: usize,
+    pub output_rod_queried_during_get_rod: bool,
 }
 
 /// Drives a raw exported `*const OfxPlugin` through the full OpenFX 1.4 C ABI lifecycle:
@@ -630,6 +635,19 @@ pub unsafe fn run_mock_lifecycle_with_options(
         ptr::null_mut(),
     );
 
+    let ctx_list_key = K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_CONTEXTS
+        .to_str()
+        .unwrap_or("")
+        .to_owned();
+    let mut supported_contexts = Vec::new();
+    for idx in 0..8i32 {
+        if let Some(s) = state.props.strings.get(&(ctx_list_key.clone(), idx))
+            && let Ok(text) = s.to_str()
+        {
+            supported_contexts.push(text.to_owned());
+        }
+    }
+
     let mut ctx_in = Box::new(MockPropertySet::default());
     let ctx_cstr = match request.context {
         EffectContext::Filter => K_OFX_IMAGE_EFFECT_CONTEXT_FILTER,
@@ -637,16 +655,17 @@ pub unsafe fn run_mock_lifecycle_with_options(
         EffectContext::Generator => K_OFX_IMAGE_EFFECT_CONTEXT_GENERATOR,
         EffectContext::General => K_OFX_IMAGE_EFFECT_CONTEXT_GENERAL,
     };
-    ctx_in.strings.insert(
-        (
-            K_OFX_IMAGE_EFFECT_PROP_CONTEXT
-                .to_str()
-                .unwrap_or("")
-                .to_owned(),
-            0,
-        ),
-        ctx_cstr.to_owned(),
-    );
+    let ctx_prop_key = K_OFX_IMAGE_EFFECT_PROP_CONTEXT
+        .to_str()
+        .unwrap_or("")
+        .to_owned();
+    ctx_in
+        .strings
+        .insert((ctx_prop_key.clone(), 0), ctx_cstr.to_owned());
+    state
+        .props
+        .strings
+        .insert((ctx_prop_key, 0), ctx_cstr.to_owned());
     let describe_in_context_status = call(
         K_OFX_IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT,
         state_ptr,
@@ -663,6 +682,8 @@ pub unsafe fn run_mock_lifecycle_with_options(
                 props: Box::new(MockPropertySet::default()),
                 image: None,
                 temporal_images: BTreeMap::new(),
+                forbid_rod_query: false,
+                rod_queried_while_forbidden: false,
             })
         });
         clip_entry.image = Some(MockClipImage {
@@ -684,6 +705,8 @@ pub unsafe fn run_mock_lifecycle_with_options(
                 props: Box::new(MockPropertySet::default()),
                 image: None,
                 temporal_images: BTreeMap::new(),
+                forbid_rod_query: false,
+                rod_queried_while_forbidden: false,
             })
         });
         for (frame_key, spec) in options.temporal_source {
@@ -772,7 +795,11 @@ pub unsafe fn run_mock_lifecycle_with_options(
     let mut time_in = Box::new(MockPropertySet::default());
     time_in.doubles.insert((time_key.clone(), 0), request.time);
 
-    // GetRegionOfDefinition
+    // GetRegionOfDefinition — forbid querying the Output clip's own RoD inside GetRoD,
+    // which causes infinite mutual recursion (stack overflow) in real hosts like Natron.
+    if let Some(out_clip) = state.clips.get_mut("Output") {
+        out_clip.forbid_rod_query = true;
+    }
     let mut rod_out = Box::new(MockPropertySet::default());
     let rod_status = call(
         K_OFX_IMAGE_EFFECT_ACTION_GET_ROD,
@@ -780,6 +807,12 @@ pub unsafe fn run_mock_lifecycle_with_options(
         core::ptr::from_mut(time_in.as_mut()).cast::<c_void>(),
         core::ptr::from_mut(rod_out.as_mut()).cast::<c_void>(),
     );
+    let output_rod_queried_during_get_rod = if let Some(out_clip) = state.clips.get_mut("Output") {
+        out_clip.forbid_rod_query = false;
+        out_clip.rod_queried_while_forbidden
+    } else {
+        false
+    };
     let rod_key = K_OFX_IMAGE_EFFECT_PROP_REGION_OF_DEFINITION
         .to_str()
         .unwrap_or("")
@@ -933,6 +966,7 @@ pub unsafe fn run_mock_lifecycle_with_options(
     Some(MockLifecycleReport {
         load_status,
         describe_status,
+        supported_contexts,
         describe_in_context_status,
         create_status,
         instance_changed_status,
@@ -949,6 +983,7 @@ pub unsafe fn run_mock_lifecycle_with_options(
         unload_status,
         output_bytes,
         released_images: state.released_images,
+        output_rod_queried_during_get_rod,
     })
 }
 
@@ -1282,6 +1317,8 @@ unsafe extern "C" fn mock_ie_clip_define(
             props: Box::new(MockPropertySet::default()),
             image: None,
             temporal_images: BTreeMap::new(),
+            forbid_rod_query: false,
+            rod_queried_while_forbidden: false,
         })
     });
     if !property_set.is_null() {
@@ -1441,7 +1478,11 @@ unsafe extern "C" fn mock_ie_clip_get_rod(
         return K_OFX_STAT_ERR_BAD_HANDLE;
     }
     // SAFETY: `clip` points to `MockClip`.
-    let c = unsafe { &*clip.cast::<MockClip>() };
+    let c = unsafe { &mut *clip.cast::<MockClip>() };
+    if c.forbid_rod_query {
+        c.rod_queried_while_forbidden = true;
+        return K_OFX_STAT_FAILED;
+    }
     let (w, h) = match &c.image {
         Some(img) => (f64::from(img.width), f64::from(img.height)),
         None => (0.0, 0.0),
@@ -2136,5 +2177,181 @@ mod tests {
         assert_eq!(reset_report.edit_end_count, 2);
         let reset_deg = reset_report.updated_double.expect("angle_deg must exist");
         assert!((reset_deg - 0.0).abs() < 1e-6, "reset_deg={reset_deg}");
+    }
+
+    #[test]
+    fn pure_and_dual_context_generators_render_zero_input_across_ofx_c_abi() {
+        mod generator_test_suite {
+            use bulldog_core::{
+                BufferPool, CoreResult, EffectContext, EffectDescriptor, EffectPlugin, LinearFrame,
+                ParamSet, RenderContext, RenderInputs, Rgba32F,
+            };
+
+            struct PureSolidGen;
+
+            impl EffectPlugin for PureSolidGen {
+                fn descriptor(&self) -> EffectDescriptor {
+                    EffectDescriptor {
+                        identifier: "br.com.bulldog.complements.test.pure_gen".to_owned(),
+                        label: "Pure Gen".to_owned(),
+                        grouping: "Bulldog Generators".to_owned(),
+                        description: "Zero-input generator test".to_owned(),
+                        version_major: 1,
+                        version_minor: 0,
+                        context: EffectContext::Generator,
+                        params: Vec::new(),
+                    }
+                }
+
+                fn render(
+                    &self,
+                    inputs: &RenderInputs<'_>,
+                    output: &mut LinearFrame,
+                    _params: &ParamSet,
+                    ctx: &RenderContext<'_>,
+                    _pool: &mut BufferPool,
+                ) -> CoreResult<()> {
+                    assert!(inputs.source.is_none());
+                    let w = ctx.bounds.width().max(1);
+                    let h = ctx.bounds.height().max(1);
+                    output.resize_clear(w, h)?;
+                    for px in output.pixels_mut() {
+                        *px = Rgba32F::new(1.0, 0.0, 0.5, 1.0);
+                    }
+                    Ok(())
+                }
+            }
+
+            struct DualContextOverlay;
+
+            impl EffectPlugin for DualContextOverlay {
+                fn descriptor(&self) -> EffectDescriptor {
+                    EffectDescriptor {
+                        identifier: "br.com.bulldog.complements.test.dual_gen".to_owned(),
+                        label: "Dual Gen".to_owned(),
+                        grouping: "Bulldog Test".to_owned(),
+                        description: "Filter + Generator dual-context test".to_owned(),
+                        version_major: 1,
+                        version_minor: 0,
+                        context: EffectContext::Filter,
+                        params: Vec::new(),
+                    }
+                }
+
+                fn supports_generator_context(&self) -> bool {
+                    true
+                }
+
+                fn render(
+                    &self,
+                    inputs: &RenderInputs<'_>,
+                    output: &mut LinearFrame,
+                    _params: &ParamSet,
+                    _ctx: &RenderContext<'_>,
+                    _pool: &mut BufferPool,
+                ) -> CoreResult<()> {
+                    let src = inputs
+                        .source
+                        .expect("dual-context receives transparent canvas");
+                    output.resize_clear(src.width(), src.height())?;
+                    for (s, o) in src.pixels().iter().zip(output.pixels_mut().iter_mut()) {
+                        *o = Rgba32F::new(s.r, 1.0, s.b, 0.5);
+                    }
+                    Ok(())
+                }
+            }
+
+            crate::register_ofx_suite!(
+                (
+                    TEST_PURE_GEN,
+                    c"br.com.bulldog.complements.test.pure_gen",
+                    1,
+                    0,
+                    || Box::new(PureSolidGen)
+                ),
+                (
+                    TEST_DUAL_GEN,
+                    c"br.com.bulldog.complements.test.dual_gen",
+                    1,
+                    0,
+                    || Box::new(DualContextOverlay)
+                )
+            );
+        }
+
+        assert_eq!(generator_test_suite::ofx_plugin_count(), 2);
+
+        // 1. Pure Generator with ONLY Output clip (zero input clips).
+        let mut clips = BTreeMap::new();
+        clips.insert(
+            "Output".to_owned(),
+            MockImageSpec::tightly_packed(
+                vec![0u8; 4 * 4 * 4],
+                4,
+                4,
+                PixelFormat::Rgba8,
+                PreMultiplication::UnPreMultiplied,
+            ),
+        );
+        // SAFETY: Valid static plugin pointer.
+        let pure_report = unsafe {
+            run_mock_lifecycle(
+                generator_test_suite::ofx_plugin(0),
+                MockLifecycleRequest {
+                    context: EffectContext::Generator,
+                    time: 0.0,
+                    clips: clips.clone(),
+                    param_overrides: BTreeMap::new(),
+                    aborted: false,
+                },
+            )
+        }
+        .expect("pure generator lifecycle must succeed");
+        assert_eq!(
+            pure_report.supported_contexts,
+            vec!["OfxImageEffectContextGenerator"]
+        );
+        assert!(
+            !pure_report.output_rod_queried_during_get_rod,
+            "Generator GetRoD must never query Output clip RoD (causes infinite recursion in Natron)"
+        );
+        assert_eq!(pure_report.render_status, K_OFX_STAT_OK);
+        assert_eq!(pure_report.released_images, 1);
+        assert_eq!(pure_report.output_bytes[0], 255);
+        assert_eq!(pure_report.output_bytes[1], 0);
+        assert!(pure_report.output_bytes[2] > 150);
+        assert_eq!(pure_report.output_bytes[3], 255);
+
+        // 2. Dual-context Filter+Generator invoked in Generator context with ONLY Output clip.
+        // SAFETY: Valid static plugin pointer.
+        let dual_report = unsafe {
+            run_mock_lifecycle(
+                generator_test_suite::ofx_plugin(1),
+                MockLifecycleRequest {
+                    context: EffectContext::Generator,
+                    time: 0.0,
+                    clips,
+                    param_overrides: BTreeMap::new(),
+                    aborted: false,
+                },
+            )
+        }
+        .expect("dual generator lifecycle must succeed");
+        assert_eq!(
+            dual_report.supported_contexts,
+            vec![
+                "OfxImageEffectContextFilter",
+                "OfxImageEffectContextGenerator"
+            ]
+        );
+        assert!(
+            !dual_report.output_rod_queried_during_get_rod,
+            "Dual-context Generator GetRoD must never query Output clip RoD (causes infinite recursion in Natron)"
+        );
+        assert_eq!(dual_report.render_status, K_OFX_STAT_OK);
+        assert_eq!(dual_report.released_images, 1);
+        assert_eq!(dual_report.output_bytes[0], 0);
+        assert_eq!(dual_report.output_bytes[1], 255);
+        assert!(dual_report.output_bytes[3] > 100 && dual_report.output_bytes[3] < 160);
     }
 }

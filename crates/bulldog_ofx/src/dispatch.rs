@@ -333,6 +333,15 @@ impl PluginSlot {
             0,
             ctx_cstr,
         );
+        if desc.context != EffectContext::Generator && self.plugin().supports_generator_context() {
+            set_cstr(
+                &prop,
+                props,
+                K_OFX_IMAGE_EFFECT_PROP_SUPPORTED_CONTEXTS,
+                1,
+                K_OFX_IMAGE_EFFECT_CONTEXT_GENERATOR,
+            );
+        }
 
         set_cstr(
             &prop,
@@ -882,6 +891,8 @@ impl PluginSlot {
         let requested_ctx = get_string(&prop, in_args, K_OFX_IMAGE_EFFECT_PROP_CONTEXT, 0);
         let is_transition = desc.context == EffectContext::Transition
             || requested_ctx.as_deref() == Some("OfxImageEffectContextTransition");
+        let is_generator = desc.context == EffectContext::Generator
+            || requested_ctx.as_deref() == Some("OfxImageEffectContextGenerator");
 
         // Define clips according to context.
         if is_transition {
@@ -899,7 +910,7 @@ impl PluginSlot {
                 K_OFX_TRANSITION_SOURCE_TO_CLIP_NAME,
                 false,
             );
-        } else if desc.context != EffectContext::Generator {
+        } else if !is_generator {
             define_rgba_clip(&prop, &ie, handle, K_OFX_SIMPLE_SOURCE_CLIP_NAME, false);
         }
         for aux in self.plugin().aux_clips().into_iter().take(MAX_AUX_CLIPS) {
@@ -975,6 +986,14 @@ impl PluginSlot {
         };
         let time = get_double(&prop, in_args, K_OFX_PROP_TIME, 0).unwrap_or(0.0);
         let desc = self.descriptor();
+        let is_generator = instance_is_generator(&prop, &ie, handle, desc);
+        if is_generator {
+            // In OpenFX 1.4 `OfxImageEffectContextGenerator`, querying `clipGetRegionOfDefinition`
+            // on the `"Output"` clip inside `GetRegionOfDefinition` triggers infinite mutual
+            // recursion in real hosts (e.g. Natron). Returning `kOfxStatReplyDefault` instructs
+            // the host to use the project extent as the generator's Region of Definition.
+            return K_OFX_STAT_REPLY_DEFAULT;
+        }
         let params = read_params(&prop, &ie, &param, handle, desc, time);
 
         let src_rod = if desc.context == EffectContext::Transition {
@@ -1011,6 +1030,10 @@ impl PluginSlot {
         };
         let time = get_double(&prop, in_args, K_OFX_PROP_TIME, 0).unwrap_or(0.0);
         let desc = self.descriptor();
+        let is_generator = instance_is_generator(&prop, &ie, handle, desc);
+        if is_generator && self.plugin().aux_clips().is_empty() {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        }
         let params = read_params(&prop, &ie, &param, handle, desc, time);
 
         let requested = get_rect_d(&prop, in_args, K_OFX_IMAGE_EFFECT_PROP_REGION_OF_INTEREST)
@@ -1025,7 +1048,7 @@ impl PluginSlot {
                 roi,
             );
             set_rect_d(&prop, out_args, K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE_TO, roi);
-        } else if desc.context != EffectContext::Generator {
+        } else if !is_generator {
             set_rect_d(&prop, out_args, K_OFX_IMAGE_EFFECT_PROP_ROI_SOURCE, roi);
         }
         for aux in self.plugin().aux_clips().into_iter().take(MAX_AUX_CLIPS) {
@@ -1121,6 +1144,9 @@ impl PluginSlot {
         };
         let time = get_double(&prop, in_args, K_OFX_PROP_TIME, 0).unwrap_or(0.0);
         let desc = self.descriptor();
+        if instance_is_generator(&prop, &ie, handle, desc) {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        }
         let params = read_params(&prop, &ie, &param, handle, desc, time);
 
         if let Some(clip) = self.plugin().is_identity(&params, time) {
@@ -1159,14 +1185,13 @@ impl PluginSlot {
 
         let desc = self.descriptor();
         let params = read_params(&prop, &ie, &param, handle, desc, time);
+        let is_generator = instance_is_generator(&prop, &ie, handle, desc);
 
         // Fetch RAII-guarded output image (always released on scope exit).
         let Some(dst_guard) = fetch_clip_image(&ie, handle, K_OFX_OUTPUT_CLIP_NAME, time) else {
             return K_OFX_STAT_FAILED;
         };
-        let src_guard = if desc.context != EffectContext::Transition
-            && desc.context != EffectContext::Generator
-        {
+        let src_guard = if desc.context != EffectContext::Transition && !is_generator {
             fetch_clip_image(&ie, handle, K_OFX_SIMPLE_SOURCE_CLIP_NAME, time)
         } else {
             None
@@ -1202,7 +1227,7 @@ impl PluginSlot {
         let mut temporal_guards: Vec<(f64, ClipImageGuard)> = Vec::new();
         if self.plugin().uses_temporal_access()
             && desc.context != EffectContext::Transition
-            && desc.context != EffectContext::Generator
+            && !is_generator
         {
             for req_t in self
                 .plugin()
@@ -1861,6 +1886,23 @@ fn read_params(
     }
 
     set
+}
+
+fn instance_is_generator(
+    prop: &OfxPropertySuiteV1,
+    ie: &OfxImageEffectSuiteV1,
+    effect: OfxImageEffectHandle,
+    desc: &EffectDescriptor,
+) -> bool {
+    if desc.context == EffectContext::Generator {
+        return true;
+    }
+    if let Some(props) = get_effect_props(ie, effect)
+        && let Some(ctx) = get_string(prop, props, K_OFX_IMAGE_EFFECT_PROP_CONTEXT, 0)
+    {
+        return ctx == "OfxImageEffectContextGenerator";
+    }
+    false
 }
 
 fn get_effect_props(

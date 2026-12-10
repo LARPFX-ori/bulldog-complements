@@ -78,6 +78,10 @@ fn screen_channel(base: f32, add: f32) -> f32 {
 }
 
 impl EffectPlugin for NeonPathEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: NEON_PATH_ID.to_owned(),

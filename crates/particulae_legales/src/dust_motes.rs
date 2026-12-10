@@ -32,6 +32,10 @@ struct DustMote {
 pub struct DustMotesEffect;
 
 impl EffectPlugin for DustMotesEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: DUST_MOTES_ID.to_owned(),

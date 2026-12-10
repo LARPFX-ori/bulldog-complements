@@ -21,8 +21,11 @@ pub mod privacy_mask;
 pub mod quick_fix;
 pub mod route_trace;
 pub mod safe_guides;
+pub mod solid_canvas;
 pub mod split_layout;
+pub mod test_bars;
 pub mod text_title;
+pub mod timecode_slate;
 pub mod video_scopes;
 pub use callout_tag::{CALLOUT_TAG_ID, CalloutTagEffect};
 pub use data_counter::{DATA_COUNTER_ID, DataCounterEffect};
@@ -35,8 +38,11 @@ pub use privacy_mask::{PRIVACY_MASK_ID, PrivacyMaskEffect};
 pub use quick_fix::{QUICK_FIX_ID, QuickFixEffect};
 pub use route_trace::{ROUTE_TRACE_ID, RouteTraceEffect};
 pub use safe_guides::{SAFE_GUIDES_ID, SafeGuidesEffect};
+pub use solid_canvas::{SOLID_CANVAS_ID, SolidCanvasGenerator};
 pub use split_layout::{SPLIT_LAYOUT_ID, SplitLayoutEffect};
+pub use test_bars::{TEST_BARS_ID, TestBarsGenerator};
 pub use text_title::{TEXT_TITLE_ID, TextTitleEffect};
+pub use timecode_slate::{TIMECODE_SLATE_ID, TimecodeSlateGenerator};
 pub use video_scopes::{VIDEO_SCOPES_ID, VideoScopesEffect};
 
 use core::f32::consts::{PI, TAU};
@@ -1744,6 +1750,9 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(DataCounterEffect),
         Box::new(VideoScopesEffect),
         Box::new(RouteTraceEffect),
+        Box::new(SolidCanvasGenerator),
+        Box::new(TestBarsGenerator),
+        Box::new(TimecodeSlateGenerator),
     ]
 }
 
@@ -1894,6 +1903,27 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(RouteTraceEffect)
+    ),
+    (
+        CAERULEUS_SOLID_CANVAS,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.solid_canvas",
+        1,
+        0,
+        || Box::new(SolidCanvasGenerator)
+    ),
+    (
+        CAERULEUS_TEST_BARS,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.test_bars",
+        1,
+        0,
+        || Box::new(TestBarsGenerator)
+    ),
+    (
+        CAERULEUS_TIMECODE_SLATE,
+        c"br.com.bulldog.complements.caeruleus_nebulosus.timecode_slate",
+        1,
+        0,
+        || Box::new(TimecodeSlateGenerator)
     ),
 );
 

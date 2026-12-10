@@ -21,6 +21,10 @@ const MAX_RIBBONS: usize = 12;
 pub struct RibbonWaveEffect;
 
 impl EffectPlugin for RibbonWaveEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: RIBBON_WAVE_ID.to_owned(),

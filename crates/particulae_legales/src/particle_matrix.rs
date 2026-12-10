@@ -34,6 +34,10 @@ struct MatrixDot {
 pub struct ParticleMatrixEffect;
 
 impl EffectPlugin for ParticleMatrixEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: PARTICLE_MATRIX_ID.to_owned(),

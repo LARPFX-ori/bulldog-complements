@@ -22,6 +22,8 @@ pub mod ink_bleed_cut;
 pub mod leak_dissolve;
 pub mod lens_zoom_cut;
 pub mod mosaic_cut;
+pub mod motion_grid;
+pub mod noise_canvas;
 pub mod paper_rip;
 pub mod paper_texture;
 pub mod pencil_hatch;
@@ -40,6 +42,8 @@ pub use ink_bleed_cut::{INK_BLEED_CUT_ID, InkBleedCutTransition};
 pub use leak_dissolve::{LEAK_DISSOLVE_ID, LeakDissolveTransition};
 pub use lens_zoom_cut::{LENS_ZOOM_CUT_ID, LensZoomCutTransition};
 pub use mosaic_cut::{MOSAIC_CUT_ID, MosaicCutTransition};
+pub use motion_grid::{MOTION_GRID_ID, MotionGridGenerator};
+pub use noise_canvas::{NOISE_CANVAS_ID, NoiseCanvasGenerator};
 pub use paper_rip::{PAPER_RIP_ID, PaperRipTransition};
 pub use paper_texture::{PAPER_TEXTURE_ID, PaperTextureEffect};
 pub use pencil_hatch::{PENCIL_HATCH_ID, PencilHatchEffect};
@@ -1410,6 +1414,10 @@ fn blend_channel(base: f32, layer: f32, mode: usize) -> f32 {
 pub struct FractalFieldEffect;
 
 impl EffectPlugin for FractalFieldEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: FRACTAL_FIELD_ID.to_owned(),
@@ -2123,6 +2131,10 @@ fn aa_coverage(dist: f32, aa: f32) -> f32 {
 pub struct HudRingsEffect;
 
 impl EffectPlugin for HudRingsEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: HUD_RINGS_ID.to_owned(),
@@ -2517,6 +2529,8 @@ pub fn suite_plugins() -> Vec<Box<dyn EffectPlugin>> {
         Box::new(SpeedLinesEffect),
         Box::new(FilmBurnOverlayEffect),
         Box::new(PencilHatchEffect),
+        Box::new(NoiseCanvasGenerator),
+        Box::new(MotionGridGenerator),
     ]
 }
 
@@ -2716,6 +2730,20 @@ bulldog_ofx::register_ofx_suite!(
         1,
         0,
         || Box::new(PencilHatchEffect)
+    ),
+    (
+        UNIVERSUM_NOISE_CANVAS,
+        c"br.com.bulldog.complements.universum.noise_canvas",
+        1,
+        0,
+        || Box::new(NoiseCanvasGenerator)
+    ),
+    (
+        UNIVERSUM_MOTION_GRID,
+        c"br.com.bulldog.complements.universum.motion_grid",
+        1,
+        0,
+        || Box::new(MotionGridGenerator)
     ),
 );
 

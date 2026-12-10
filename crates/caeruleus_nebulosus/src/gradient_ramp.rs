@@ -27,6 +27,10 @@ const BLEND_MODES: [&str; 5] = [
 pub struct GradientRampEffect;
 
 impl EffectPlugin for GradientRampEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: GRADIENT_RAMP_ID.to_owned(),

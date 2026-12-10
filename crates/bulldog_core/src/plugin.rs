@@ -119,6 +119,18 @@ pub struct RenderInputs<'a> {
 }
 
 impl<'a> RenderInputs<'a> {
+    /// Convenience constructor for a zero-input `Generator` render pass.
+    #[must_use]
+    pub const fn generator() -> Self {
+        Self {
+            source: None,
+            source_from: None,
+            source_to: None,
+            aux: &[],
+            temporal: &[],
+        }
+    }
+
     /// Convenience constructor for a single-input `Filter` render pass.
     #[must_use]
     pub const fn single(source: &'a LinearFrame) -> Self {
@@ -207,6 +219,16 @@ impl core::fmt::Debug for RenderContext<'_> {
 pub trait EffectPlugin: Send + Sync {
     /// Returns the plugin's static descriptor and parameter specification.
     fn descriptor(&self) -> EffectDescriptor;
+
+    /// Reports whether this plugin can run in the zero-input OpenFX `Generator` context
+    /// (`OfxImageEffectContextGenerator`).
+    ///
+    /// Pure `EffectContext::Generator` plugins return `true` automatically; procedural `Filter`
+    /// plugins (titles, gradients, particles, HUDs, flares) may also return `true` to appear in
+    /// both *Video FX* and *Media Generators* tabs of compatible OpenFX hosts.
+    fn supports_generator_context(&self) -> bool {
+        self.descriptor().context == EffectContext::Generator
+    }
 
     /// Declares optional or required auxiliary input clips for `General` multi-clip effects
     /// (bounded to [`MAX_AUX_CLIPS`]).

@@ -122,7 +122,7 @@ fn all_exported_ofx_plugins() -> Vec<(*const OfxPlugin, EffectContext)> {
 #[test]
 fn all_nine_suites_pass_global_descriptor_validation() {
     let plugins = all_plugins();
-    assert_eq!(plugins.len(), 154);
+    assert_eq!(plugins.len(), 160);
     let descriptors: Vec<_> = plugins.iter().map(|p| p.descriptor()).collect();
     if let Err(errs) = validate_suite(&descriptors) {
         panic!("suite validation failed: {errs:?}");
@@ -174,6 +174,7 @@ fn every_plugin_survives_hostile_inputs_negative_strides_and_abort() {
                 source_to: Some(src_view),
                 ..Default::default()
             },
+            EffectContext::Generator => HostRenderInputs::default(),
             _ => HostRenderInputs {
                 source: Some(src_view),
                 source_from: None,
@@ -234,6 +235,7 @@ fn every_plugin_survives_hostile_inputs_negative_strides_and_abort() {
                 source_to: Some(view_b),
                 ..Default::default()
             },
+            EffectContext::Generator => HostRenderInputs::default(),
             _ => HostRenderInputs {
                 source: Some(view_a),
                 source_from: None,
@@ -370,6 +372,8 @@ fn every_exported_ofx_plugin_completes_full_c_abi_lifecycle() {
                     PreMultiplication::PreMultiplied,
                 ),
             );
+        } else if context == EffectContext::Generator {
+            // Pure OpenFX Media Generators consume zero input clips.
         } else {
             clips.insert(
                 "Source".to_owned(),
@@ -417,19 +421,116 @@ fn every_exported_ofx_plugin_completes_full_c_abi_lifecycle() {
         assert_eq!(report.describe_status, K_OFX_STAT_OK);
         assert_eq!(report.describe_in_context_status, K_OFX_STAT_OK);
         assert_eq!(report.create_status, K_OFX_STAT_OK);
-        assert_eq!(report.rod_status, K_OFX_STAT_OK);
-        assert_eq!(report.roi_status, K_OFX_STAT_OK);
+        assert!(
+            !report.output_rod_queried_during_get_rod,
+            "plugin {} queried Output clip RoD during GetRoD",
+            plugin.descriptor().identifier
+        );
+        if context == EffectContext::Generator {
+            assert_eq!(
+                report.rod_status,
+                bulldog_ofx::abi::K_OFX_STAT_REPLY_DEFAULT
+            );
+            assert_eq!(
+                report.roi_status,
+                bulldog_ofx::abi::K_OFX_STAT_REPLY_DEFAULT
+            );
+        } else {
+            assert_eq!(report.rod_status, K_OFX_STAT_OK);
+            assert_eq!(report.roi_status, K_OFX_STAT_OK);
+        }
         assert_eq!(report.render_status, K_OFX_STAT_OK);
         assert_eq!(report.destroy_status, K_OFX_STAT_OK);
         assert_eq!(report.unload_status, K_OFX_STAT_OK);
 
         let expected_released = if context == EffectContext::Transition {
             3
+        } else if context == EffectContext::Generator {
+            1
         } else {
             2 + extra_temporal
         };
         assert_eq!(report.released_images, expected_released);
     }
+}
+
+#[test]
+fn all_pure_and_dual_context_media_generators_render_zero_input_in_ofx_generator_context() {
+    let plugins = all_plugins();
+    let exported = all_exported_ofx_plugins();
+    assert_eq!(plugins.len(), exported.len());
+
+    let w = 16u32;
+    let h = 16u32;
+    let byte_len = (w as usize) * (h as usize) * 4;
+
+    let mut pure_gen_count = 0usize;
+    let mut dual_gen_count = 0usize;
+
+    for (plugin, &(plugin_ptr, context)) in plugins.iter().zip(exported.iter()) {
+        if !plugin.supports_generator_context() {
+            continue;
+        }
+        if context == EffectContext::Generator {
+            pure_gen_count += 1;
+        } else {
+            dual_gen_count += 1;
+        }
+
+        let mut clips = BTreeMap::new();
+        clips.insert(
+            "Output".to_owned(),
+            MockImageSpec::tightly_packed(
+                vec![0u8; byte_len],
+                w,
+                h,
+                PixelFormat::Rgba8,
+                PreMultiplication::UnPreMultiplied,
+            ),
+        );
+
+        // SAFETY: `plugin_ptr` came directly from `OfxGetPlugin`.
+        let report = unsafe {
+            run_mock_lifecycle(
+                plugin_ptr,
+                MockLifecycleRequest {
+                    context: EffectContext::Generator,
+                    time: 12.0,
+                    clips,
+                    param_overrides: BTreeMap::new(),
+                    aborted: false,
+                },
+            )
+        }
+        .unwrap();
+
+        assert!(
+            report
+                .supported_contexts
+                .iter()
+                .any(|c| c == "OfxImageEffectContextGenerator"),
+            "plugin {} must advertise OfxImageEffectContextGenerator",
+            plugin.descriptor().identifier
+        );
+        assert!(
+            !report.output_rod_queried_during_get_rod,
+            "generator {} must never query Output clip RoD during GetRoD",
+            plugin.descriptor().identifier
+        );
+        assert_eq!(
+            report.rod_status,
+            bulldog_ofx::abi::K_OFX_STAT_REPLY_DEFAULT
+        );
+        assert_eq!(report.render_status, K_OFX_STAT_OK);
+        assert_eq!(report.released_images, 1);
+        assert_eq!(report.is_identity_clip, None);
+    }
+
+    assert_eq!(pure_gen_count, 6);
+    assert!(
+        dual_gen_count >= 25,
+        "expected >= 25 dual-context procedural generators, got {dual_gen_count}"
+    );
 }
 
 #[test]

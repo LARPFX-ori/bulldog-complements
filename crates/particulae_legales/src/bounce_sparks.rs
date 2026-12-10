@@ -83,6 +83,10 @@ fn eval_bouncing_ballistic(
 }
 
 impl EffectPlugin for BounceSparksEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: BOUNCE_SPARKS_ID.to_owned(),

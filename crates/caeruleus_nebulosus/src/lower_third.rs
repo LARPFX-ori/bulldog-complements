@@ -101,6 +101,10 @@ fn eval_text_line_alpha(
 }
 
 impl EffectPlugin for LowerThirdEffect {
+    fn supports_generator_context(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> EffectDescriptor {
         EffectDescriptor {
             identifier: LOWER_THIRD_ID.to_owned(),

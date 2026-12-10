@@ -421,8 +421,24 @@ fn every_exported_ofx_plugin_completes_full_c_abi_lifecycle() {
         assert_eq!(report.describe_status, K_OFX_STAT_OK);
         assert_eq!(report.describe_in_context_status, K_OFX_STAT_OK);
         assert_eq!(report.create_status, K_OFX_STAT_OK);
-        assert_eq!(report.rod_status, K_OFX_STAT_OK);
-        assert_eq!(report.roi_status, K_OFX_STAT_OK);
+        assert!(
+            !report.output_rod_queried_during_get_rod,
+            "plugin {} queried Output clip RoD during GetRoD",
+            plugin.descriptor().identifier
+        );
+        if context == EffectContext::Generator {
+            assert_eq!(
+                report.rod_status,
+                bulldog_ofx::abi::K_OFX_STAT_REPLY_DEFAULT
+            );
+            assert_eq!(
+                report.roi_status,
+                bulldog_ofx::abi::K_OFX_STAT_REPLY_DEFAULT
+            );
+        } else {
+            assert_eq!(report.rod_status, K_OFX_STAT_OK);
+            assert_eq!(report.roi_status, K_OFX_STAT_OK);
+        }
         assert_eq!(report.render_status, K_OFX_STAT_OK);
         assert_eq!(report.destroy_status, K_OFX_STAT_OK);
         assert_eq!(report.unload_status, K_OFX_STAT_OK);
@@ -495,6 +511,15 @@ fn all_pure_and_dual_context_media_generators_render_zero_input_in_ofx_generator
                 .any(|c| c == "OfxImageEffectContextGenerator"),
             "plugin {} must advertise OfxImageEffectContextGenerator",
             plugin.descriptor().identifier
+        );
+        assert!(
+            !report.output_rod_queried_during_get_rod,
+            "generator {} must never query Output clip RoD during GetRoD",
+            plugin.descriptor().identifier
+        );
+        assert_eq!(
+            report.rod_status,
+            bulldog_ofx::abi::K_OFX_STAT_REPLY_DEFAULT
         );
         assert_eq!(report.render_status, K_OFX_STAT_OK);
         assert_eq!(report.released_images, 1);

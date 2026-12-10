@@ -76,6 +76,8 @@ struct MockClip {
     props: Box<MockPropertySet>,
     image: Option<MockClipImage>,
     temporal_images: BTreeMap<i64, MockClipImage>,
+    forbid_rod_query: bool,
+    rod_queried_while_forbidden: bool,
 }
 
 struct MockEffectState {
@@ -550,6 +552,7 @@ pub struct MockLifecycleReport {
     pub unload_status: OfxStatus,
     pub output_bytes: Vec<u8>,
     pub released_images: usize,
+    pub output_rod_queried_during_get_rod: bool,
 }
 
 /// Drives a raw exported `*const OfxPlugin` through the full OpenFX 1.4 C ABI lifecycle:
@@ -679,6 +682,8 @@ pub unsafe fn run_mock_lifecycle_with_options(
                 props: Box::new(MockPropertySet::default()),
                 image: None,
                 temporal_images: BTreeMap::new(),
+                forbid_rod_query: false,
+                rod_queried_while_forbidden: false,
             })
         });
         clip_entry.image = Some(MockClipImage {
@@ -700,6 +705,8 @@ pub unsafe fn run_mock_lifecycle_with_options(
                 props: Box::new(MockPropertySet::default()),
                 image: None,
                 temporal_images: BTreeMap::new(),
+                forbid_rod_query: false,
+                rod_queried_while_forbidden: false,
             })
         });
         for (frame_key, spec) in options.temporal_source {
@@ -788,7 +795,11 @@ pub unsafe fn run_mock_lifecycle_with_options(
     let mut time_in = Box::new(MockPropertySet::default());
     time_in.doubles.insert((time_key.clone(), 0), request.time);
 
-    // GetRegionOfDefinition
+    // GetRegionOfDefinition — forbid querying the Output clip's own RoD inside GetRoD,
+    // which causes infinite mutual recursion (stack overflow) in real hosts like Natron.
+    if let Some(out_clip) = state.clips.get_mut("Output") {
+        out_clip.forbid_rod_query = true;
+    }
     let mut rod_out = Box::new(MockPropertySet::default());
     let rod_status = call(
         K_OFX_IMAGE_EFFECT_ACTION_GET_ROD,
@@ -796,6 +807,12 @@ pub unsafe fn run_mock_lifecycle_with_options(
         core::ptr::from_mut(time_in.as_mut()).cast::<c_void>(),
         core::ptr::from_mut(rod_out.as_mut()).cast::<c_void>(),
     );
+    let output_rod_queried_during_get_rod = if let Some(out_clip) = state.clips.get_mut("Output") {
+        out_clip.forbid_rod_query = false;
+        out_clip.rod_queried_while_forbidden
+    } else {
+        false
+    };
     let rod_key = K_OFX_IMAGE_EFFECT_PROP_REGION_OF_DEFINITION
         .to_str()
         .unwrap_or("")
@@ -966,6 +983,7 @@ pub unsafe fn run_mock_lifecycle_with_options(
         unload_status,
         output_bytes,
         released_images: state.released_images,
+        output_rod_queried_during_get_rod,
     })
 }
 
@@ -1299,6 +1317,8 @@ unsafe extern "C" fn mock_ie_clip_define(
             props: Box::new(MockPropertySet::default()),
             image: None,
             temporal_images: BTreeMap::new(),
+            forbid_rod_query: false,
+            rod_queried_while_forbidden: false,
         })
     });
     if !property_set.is_null() {
@@ -1458,7 +1478,11 @@ unsafe extern "C" fn mock_ie_clip_get_rod(
         return K_OFX_STAT_ERR_BAD_HANDLE;
     }
     // SAFETY: `clip` points to `MockClip`.
-    let c = unsafe { &*clip.cast::<MockClip>() };
+    let c = unsafe { &mut *clip.cast::<MockClip>() };
+    if c.forbid_rod_query {
+        c.rod_queried_while_forbidden = true;
+        return K_OFX_STAT_FAILED;
+    }
     let (w, h) = match &c.image {
         Some(img) => (f64::from(img.width), f64::from(img.height)),
         None => (0.0, 0.0),
@@ -2287,6 +2311,10 @@ mod tests {
             pure_report.supported_contexts,
             vec!["OfxImageEffectContextGenerator"]
         );
+        assert!(
+            !pure_report.output_rod_queried_during_get_rod,
+            "Generator GetRoD must never query Output clip RoD (causes infinite recursion in Natron)"
+        );
         assert_eq!(pure_report.render_status, K_OFX_STAT_OK);
         assert_eq!(pure_report.released_images, 1);
         assert_eq!(pure_report.output_bytes[0], 255);
@@ -2315,6 +2343,10 @@ mod tests {
                 "OfxImageEffectContextFilter",
                 "OfxImageEffectContextGenerator"
             ]
+        );
+        assert!(
+            !dual_report.output_rod_queried_during_get_rod,
+            "Dual-context Generator GetRoD must never query Output clip RoD (causes infinite recursion in Natron)"
         );
         assert_eq!(dual_report.render_status, K_OFX_STAT_OK);
         assert_eq!(dual_report.released_images, 1);

@@ -986,8 +986,15 @@ impl PluginSlot {
         };
         let time = get_double(&prop, in_args, K_OFX_PROP_TIME, 0).unwrap_or(0.0);
         let desc = self.descriptor();
-        let params = read_params(&prop, &ie, &param, handle, desc, time);
         let is_generator = instance_is_generator(&prop, &ie, handle, desc);
+        if is_generator {
+            // In OpenFX 1.4 `OfxImageEffectContextGenerator`, querying `clipGetRegionOfDefinition`
+            // on the `"Output"` clip inside `GetRegionOfDefinition` triggers infinite mutual
+            // recursion in real hosts (e.g. Natron). Returning `kOfxStatReplyDefault` instructs
+            // the host to use the project extent as the generator's Region of Definition.
+            return K_OFX_STAT_REPLY_DEFAULT;
+        }
+        let params = read_params(&prop, &ie, &param, handle, desc, time);
 
         let src_rod = if desc.context == EffectContext::Transition {
             let r_from = get_clip_rod(&ie, handle, K_OFX_TRANSITION_SOURCE_FROM_CLIP_NAME, time)
@@ -995,11 +1002,6 @@ impl PluginSlot {
             let r_to = get_clip_rod(&ie, handle, K_OFX_TRANSITION_SOURCE_TO_CLIP_NAME, time)
                 .unwrap_or_default();
             r_from.union(r_to)
-        } else if is_generator {
-            match get_clip_rod(&ie, handle, K_OFX_OUTPUT_CLIP_NAME, time) {
-                Some(r) if r.width() > 0.0 && r.height() > 0.0 => r,
-                _ => return K_OFX_STAT_REPLY_DEFAULT,
-            }
         } else {
             get_clip_rod(&ie, handle, K_OFX_SIMPLE_SOURCE_CLIP_NAME, time).unwrap_or_default()
         };
@@ -1028,8 +1030,11 @@ impl PluginSlot {
         };
         let time = get_double(&prop, in_args, K_OFX_PROP_TIME, 0).unwrap_or(0.0);
         let desc = self.descriptor();
-        let params = read_params(&prop, &ie, &param, handle, desc, time);
         let is_generator = instance_is_generator(&prop, &ie, handle, desc);
+        if is_generator && self.plugin().aux_clips().is_empty() {
+            return K_OFX_STAT_REPLY_DEFAULT;
+        }
+        let params = read_params(&prop, &ie, &param, handle, desc, time);
 
         let requested = get_rect_d(&prop, in_args, K_OFX_IMAGE_EFFECT_PROP_REGION_OF_INTEREST)
             .unwrap_or_default();
